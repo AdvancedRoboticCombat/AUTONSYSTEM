@@ -37,15 +37,30 @@ This folder uses the repository's single environment (`../.venv`, built by
 
 Everything runs on the GPU when there is one. `DODGE_DEVICE=cpu` forces the CPU, for running a tool beside a training job.
 
-Train (about 4 GB of GPU memory per run at 32,768 fights at once; lower
-`--n-envs` on a smaller card):
+Train (saw-v11: decoupled asymmetric actor-critic with 70-dim privileged state,
+running EMA value normalization, supervised actor-GRU auxiliary heads,
+tanh-squashed drive + Bernoulli gated arm, analytical wall rays, BF16/TF32 +
+fused Adam; about 4-6 GB VRAM at 16,384 envs x 128 steps):
 
     mkdir -p logs/v9
-    python train_ppo.py --init ppo_models/saw_v8a_traves_hold/SAW_upd375.pt --init-std 0.25 \
-        --name my_run/SAW --n-envs 32768 --epochs 2 --minibatch-envs 1024 --target-kl 0.02 --lr 1e-4 \
-        --critic-warmup 10 --p-range 0.4 0.85 --gate-rule body --gate-persist 4 --priv-critic \
-        --traves-share 1.0 --weapon-shares 0.1 0.1 0.8 --swings-3min 10 --foul 0.05 --save-every 25 \
-        > logs/v9/train_my_run.log 2>&1
+    # Optional fast pretrain stage (drills against unarmed targets):
+    python train_ppo.py --rules saw --stage pretrain --name saw_v11_run1/SAW \
+        --n-envs 16384 --n-steps 128 --minibatch-envs 512 --epochs 2 \
+        --gate-rule body --gate-persist 4 --compile --save-every 25 \
+        > logs/v9/pretrain_v11.log 2>&1 &
+
+    # Combat (automatically seeds from saw_v11_run1/SAW_pretrain_latest.pt if present,
+    # or starts cleanly from scratch):
+    python train_ppo.py --rules saw --name saw_v11_run1/SAW \
+        --n-envs 16384 --n-steps 128 --minibatch-envs 512 --epochs 2 \
+        --target-kl 0.02 --lr 1e-4 --p-range 0.4 0.85 \
+        --gate-rule body --gate-persist 4 --traves-share 1.0 \
+        --weapon-shares 0.1 0.1 0.8 --swings-3min 10 --foul 0.05 \
+        --compile --save-every 25 \
+        > logs/v9/train_v11_run1.log 2>&1 &
+
+    # Longer BPTT experiment (7.68 s per rollout, same 2M transitions/update):
+    #   --n-envs 8192 --n-steps 256 --minibatch-envs 256
 
 Checkpoints land in `ppo_models/my_run/`. The viewer listens on 127.0.0.1
 only; to see it from another computer, forward the port over SSH:

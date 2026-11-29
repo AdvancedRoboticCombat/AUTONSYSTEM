@@ -73,9 +73,9 @@ import math
 import torch
 
 from config import (
-    DEVICE, ARENA_FT, WALL_CLAMP_IN, DT, CTRL_DT, MAX_STEPS, V_MAX_FT, YAW_RATE_MAX,
+    DEVICE, ARENA_FT, WALL_CLAMP_IN, DT, CTRL_DT, MAX_STEPS, V_MAX_FT, YAW_RATE_MAX, GRIP_STATIC_FT, ALPHA_MAX_RPS2,
     OUR_WEAPON_REACH, OUR_WEAPON_TIP_RANGE, GAMMA_SAW, MPH2FT, R_SAW_WALL_HIT, R_SAW_WALL_PER_S, R_ACTION_RATE,
-    K_FLANK, FLANK_FAR, FLANK_NEAR, K_APPROACH, BODY_RESTITUTION,
+    K_FLANK, FLANK_FAR, FLANK_NEAR, K_APPROACH, BODY_RESTITUTION, SAW_RAY_RANGE_FT,
     SAW_OBS_DIM, SAW_ACT_DIM, SAW_DR, DR_REVERSE, DR_CMD_DROP_P, DR_TRACK_LOSS_HZ, TRACK_LOSS_S,
     NO_ARM_READING_P, NO_BLADE_READING_P, DR_TREAD_SHARE, TRACK_LOSS_WHO, TRACK_LOSS_TOUCHING, DR_HDG_KICK,
     DR_OUR_HALF_LEN, DR_OUR_HALF_WID, DR_EN_HALF_LEN, DR_EN_HALF_WID,
@@ -91,7 +91,7 @@ from config import (
     FIGHT_LEN_S, R_PASSIVE_PER_S, PASSIVE_FT, PASSIVE_CLOSE_FT_S, PASSIVE_PTS_PER_S,
     SPAWN_CLEAR_FT, SPAWN_PINNED, SPAWN_CORNERED, SPAWN_CONTACT, SPAWN_PINNING, angle_wrap,
     SAW_OBS_RING, CAMERA_PERIOD_STEPS, BELL_SHORT_P, BELL_FACE_RAD, PRESS_V_CAP_MPH, R_FOUL, DR_HAMMER_REACH,
-    HDG_SENSE_P, HDG_SENSE_SIGMA_DEG, HDG_SENSE_DROP_P, PRIV_DIM,
+    HDG_SENSE_P, HDG_SENSE_SIGMA_DEG, HDG_SENSE_DROP_P, PRIV_DIM, AUX_CONT_DIM, AUX_BIN_DIM, AUX_DIM,
 )
 from environment import (
     BattleEnv, RANGES, integrate_robot, _U, _dr, _lag_steps, _ACT_RING, _ARENA_DIAG,
@@ -107,7 +107,7 @@ from saw_gate import (
 import saw_walls
 from saw_field import SawField, Scenario, PROFILE_TRAVES, EN_ACT_LAG_S, HEADING_MODES
 
-PHYSICS_VERSION = "saw-v10"
+PHYSICS_VERSION = "saw-v11"
 
 # Weapon kinds: nothing (drill targets), the three a scripted opponent can
 # carry, and our hammer saw (also carried by a self-play copy of us)
@@ -235,6 +235,7 @@ class Weapon:
         # Where it can touch, ft in the robot's own frame
         self.aft, self.fore, self.wide = f(2.5), f(2.5), f()
         self.rad = f(OUR_WEAPON_TIP_RANGE)
+        self._disc_lin = torch.linspace(-1.0, 1.0, EN_FRONT_DISCS, device=DEVICE)
 
     def reset(self, idx, kind, half_len, half_wid, jam_p=ARM_JAM_P, vert_p=VERT_SETUP_P):
         k = idx.numel()
@@ -335,7 +336,7 @@ class Weapon:
 
     def front_discs(self, x, y, c, s):
         """World positions of the front discs, as two (n, EN_FRONT_DISCS) tensors."""
-        lat = self.wide.unsqueeze(1) * torch.linspace(-1.0, 1.0, EN_FRONT_DISCS, device=DEVICE)
+        lat = self.wide.unsqueeze(1) * self._disc_lin
         return ((x + c * self.fore).unsqueeze(1) - s.unsqueeze(1) * lat,
                 (y + s * self.fore).unsqueeze(1) + c.unsqueeze(1) * lat)
 
@@ -344,12 +345,11 @@ class SawEnv(BattleEnv):
     """n fights in parallel under the saw rules. Same motion model, sensors
     and trainer as BattleEnv; see the module docstring for what differs.
 
-    Observation (SAW_OBS_DIM = 44): the 24 numbers documented on
-    environment.Observer, then
+    Observation (SAW_OBS_DIM = 48): the 24 numbers documented on
+    environment.Observer (with analytical wall rays out to SAW_RAY_RANGE_FT), then
         24, 25  previous arm and blade outputs of the policy
-        26      arm position (0 parked behind, 1 down over the nose)
-        27      blade speed as a share of full speed
-                (26 and 27 each read -1 if the robot does not report it)
+        26      arm position (0 parked behind, 1 down over the nose; 0 when absent)
+        27      blade speed as a share of full speed (0 when absent)
         28, 29  our own half length and half width, in ft, minus 2
         30      swings the arm has left, / 10
         31      time left on the clock, / 180 s
@@ -362,6 +362,9 @@ class SawEnv(BattleEnv):
         41..43  the same with the nose told from the tail: valid, cos, sin
                 (38..43 are all 0 in a fight with no such reading, which is
                 every training fight: config.HDG_SENSE_P)
+        44, 45  explicit sensor presence flags: has_arm_read, has_blade_read (0 or 1)
+        46      smooth proximity of predicted hammer landing to their body: exp(-gap_ft / 2)
+        47      1 if the arm gate is ready (parked, swings left, blade up to speed)
     Action (SAW_ACT_DIM = 4), each in [-1, 1]:
         0, 1    throttle, turn
         2       arm. With the gate (arm_gate, the default) above +ARM_SWITCH
@@ -386,6 +389,9 @@ class SawEnv(BattleEnv):
     def _camera_spec(self):
         period = self.scenario.camera_period
         return CAMERA_PERIOD_STEPS if period is None else int(period)
+
+    def _observer_kw(self):
+        return dict(wall_rays_fn=saw_walls.ray_distances, ray_range=SAW_RAY_RANGE_FT)
 
     def __init__(self, n, stage="combat", p=0.0, auto_reset=True, scenario=None, arm_gate=None, p_range=None,
                  gate_rule="heading"):
@@ -456,6 +462,20 @@ class SawEnv(BattleEnv):
         # ... and for the walls: the corners and the middles of the sides
         self._rim_u = torch.tensor([1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 0.0, 0.0], device=DEVICE)
         self._rim_v = torch.tensor([1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 1.0, -1.0], device=DEVICE)
+        # Hoisted device constants (avoids per-reset host->device copies during rollouts)
+        self._len_steps = torch.tensor([round(sec / DT) for sec, _ in FIGHT_LEN_S], device=DEVICE)
+        self._len_shares = torch.tensor([share for _, share in FIGHT_LEN_S], device=DEVICE).cumsum(0)
+        w_shares = torch.tensor(EN_WEAPON_SHARE if self.scenario.weapon_shares is None else self.scenario.weapon_shares,
+                                dtype=torch.float32, device=DEVICE)
+        self._weapon_edges = (w_shares / w_shares.sum()).cumsum(0)
+        self._swings_parts = torch.tensor([share for share, _ in ARM_SWINGS_3MIN], device=DEVICE).cumsum(0)
+        self._swings_lo = torch.tensor([rng[0] for _, rng in ARM_SWINGS_3MIN], device=DEVICE)
+        self._swings_hi = torch.tensor([rng[1] for _, rng in ARM_SWINGS_3MIN], device=DEVICE)
+        self._spot_edges = torch.tensor([SPAWN_PINNED, SPAWN_CORNERED, SPAWN_CONTACT, SPAWN_PINNING], device=DEVICE).cumsum(0)
+        self._hdg_edges = torch.tensor(HDG_SENSE_P, device=DEVICE).cumsum(0)
+        self._any_hdg_mode = (self.scenario.heading_mode in ("axis", "axis_nose")
+                              or (self.scenario.heading_mode is None and (HDG_SENSE_P[1] > 0 or HDG_SENSE_P[2] > 0)))
+        self._zero_hdg = torch.zeros(n, 6, device=DEVICE)
 
         super().__init__(n, stage=stage, p=p, auto_reset=auto_reset)
 
@@ -524,8 +544,7 @@ class SawEnv(BattleEnv):
         if self.scenario.heading_mode is not None:
             self.hdg_mode[idx] = HEADING_MODES.index(self.scenario.heading_mode)
         else:
-            edges = torch.tensor(HDG_SENSE_P, device=DEVICE).cumsum(0)
-            self.hdg_mode[idx] = (r.unsqueeze(1) >= edges).sum(1).clamp(max=len(HDG_SENSE_P) - 1)
+            self.hdg_mode[idx] = (r.unsqueeze(1) >= self._hdg_edges).sum(1).clamp(max=len(HDG_SENSE_P) - 1)
         self.hdg_sigma[idx] = torch.deg2rad(_U(k, *HDG_SENSE_SIGMA_DEG))
         self.hdg_err[idx] = 0.0
         self.hdg_drop[idx] = True
@@ -575,9 +594,7 @@ class SawEnv(BattleEnv):
         if sc.fight_s is not None:
             self.horizon[idx] = round(sc.fight_s / DT)
         elif self.auto_reset:
-            lengths = torch.tensor([round(sec / DT) for sec, _ in FIGHT_LEN_S], device=DEVICE)
-            shares  = torch.tensor([share for _, share in FIGHT_LEN_S], device=DEVICE).cumsum(0)
-            self.horizon[idx] = lengths[(rand().unsqueeze(1) >= shares).sum(1).clamp(max=len(FIGHT_LEN_S) - 1)]
+            self.horizon[idx] = self._len_steps[(rand().unsqueeze(1) >= self._len_shares).sum(1).clamp(max=len(FIGHT_LEN_S) - 1)]
         else:
             self.horizon[idx] = MAX_STEPS
         bell = (self.horizon[idx] >= round(180.0 / DT)) | (rand() < BELL_SHORT_P)
@@ -586,10 +603,7 @@ class SawEnv(BattleEnv):
         self.from_bell[idx] = bell
 
         # Weapons: ours is the saw; a scripted opponent carries a vert, a drum or a horizontal
-        shares = torch.tensor(EN_WEAPON_SHARE if sc.weapon_shares is None else sc.weapon_shares,
-                              dtype=torch.float32, device=DEVICE)
-        edges = (shares / shares.sum()).cumsum(0)
-        carried = 1 + (rand().unsqueeze(1) >= edges).sum(1).clamp(max=len(SPINNERS) - 1)     # W_VERT .. W_HORIZ
+        carried = 1 + (rand().unsqueeze(1) >= self._weapon_edges).sum(1).clamp(max=len(SPINNERS) - 1)     # W_VERT .. W_HORIZ
         carried = self.field.force_kind(idx, carried)
         if self.forced_weapon is not None:
             carried = torch.full_like(carried, self.forced_weapon)
@@ -641,11 +655,8 @@ class SawEnv(BattleEnv):
         # drills do not count: the policy first has to find out what the arm
         # is for. A scripted opponent has no arm.
         seconds = self.horizon[idx] * DT
-        parts = torch.tensor([share for share, _ in ARM_SWINGS_3MIN], device=DEVICE).cumsum(0)
-        lo = torch.tensor([rng[0] for _, rng in ARM_SWINGS_3MIN], device=DEVICE)
-        hi = torch.tensor([rng[1] for _, rng in ARM_SWINGS_3MIN], device=DEVICE)
-        part = (rand().unsqueeze(1) >= parts).sum(1).clamp(max=len(ARM_SWINGS_3MIN) - 1)
-        in_3min = lo[part] + (hi[part] - lo[part]) * rand()
+        part = (rand().unsqueeze(1) >= self._swings_parts).sum(1).clamp(max=len(ARM_SWINGS_3MIN) - 1)
+        in_3min = self._swings_lo[part] + (self._swings_hi[part] - self._swings_lo[part]) * rand()
         if self.swings_3min is not None:
             in_3min = torch.full_like(in_3min, float(self.swings_3min))
         counted = torch.floor(in_3min * seconds / 180.0 + rand()).clamp(min=1.0)
@@ -676,11 +687,19 @@ class SawEnv(BattleEnv):
         self.evx[idx] = torch.where(bell, 0.0, self.evx[idx])
         # A fight that opens on a wall or a hazard is not charged for arriving there
         ox, oy = self.ox[idx], self.oy[idx]
-        lo, hi = WALL_CLAMP_IN + 1e-3, ARENA_FT - WALL_CLAMP_IN - 1e-3
-        self.o_on_wall[idx] = (ox <= lo) | (ox >= hi) | (oy <= lo) | (oy >= hi)
+        self.o_on_wall[idx] = self._rim_penetration(ox, oy, self.oa[idx], self.o_len[idx], self.o_wid[idx]) >= -1e-3
         self.o_on_hazard[idx] = self._over_hazard(ox, oy, self.oa[idx], self.o_len[idx], self.o_wid[idx])
         # What the opponents think they know about us has to match where we now are
         opp.seen[idx] = torch.stack([ox, oy], dim=1).unsqueeze(1)
+
+    def _rim_penetration(self, x, y, a, half_len, half_wid):
+        """Max wall penetration (ft; <= 0 means clear of all walls and bulges) over a body's 8 rim points."""
+        c, s = torch.cos(a).unsqueeze(1), torch.sin(a).unsqueeze(1)
+        u, w = half_len.unsqueeze(1) * self._rim_u, half_wid.unsqueeze(1) * self._rim_v
+        px = x.unsqueeze(1) + c * u - s * w
+        py = y.unsqueeze(1) + s * u + c * w
+        x0, x1, y0, y1 = (p.max(dim=1).values for p in saw_walls.penetration(px, py))
+        return torch.maximum(torch.maximum(x0, x1), torch.maximum(y0, y1))
 
     def _bad_spots(self, idx):
         """Move a share of the new fights so they open in trouble, or with
@@ -688,11 +707,11 @@ class SawEnv(BattleEnv):
         these states anyway; starting in them makes sure it meets them from
         the first update and practises getting out."""
         k = idx.numel()
-        lo, hi = WALL_CLAMP_IN, ARENA_FT - WALL_CLAMP_IN
+        lo_x, hi_x = WALL_CLAMP_IN, ARENA_FT - WALL_CLAMP_IN
+        lo_y, hi_y = saw_walls.BAND_FT + WALL_CLAMP_IN, ARENA_FT - WALL_CLAMP_IN
         U = lambda a, b: _U(k, a, b)
         coin = lambda: torch.rand(k, device=DEVICE) < 0.5
-        edges = torch.tensor([SPAWN_PINNED, SPAWN_CORNERED, SPAWN_CONTACT, SPAWN_PINNING], device=DEVICE).cumsum(0)
-        spot = (torch.rand(k, device=DEVICE).unsqueeze(1) >= edges).sum(1)     # PINNED .. FREE
+        spot = (torch.rand(k, device=DEVICE).unsqueeze(1) >= self._spot_edges).sum(1)     # PINNED .. FREE
         ox, oy = self.ox[idx], self.oy[idx]
         o_len, o_wid, e_len, e_wid = self.o_len[idx], self.o_wid[idx], self.e_len[idx], self.e_wid[idx]
 
@@ -704,24 +723,35 @@ class SawEnv(BattleEnv):
         # radian) reaches about this far toward it
         e_nose, o_nose = e_len + 0.25 * e_wid, o_len + 0.3 * o_wid
 
-        # A place on a wall, the unit normal from it into the arena, and the
-        # places one body out from it: for them with us on the wall, and for
-        # us with them on it
+        # A place flush against one of the true BattleBox walls (accounting for
+        # saw_walls' y=0 band and three bulges), its inward normal, and the
+        # opponent's place one body out from it.
         side = torch.randint(0, 4, (k,), device=DEVICE)
-        along = U(lo + 3.0, hi - 3.0)
-        wx = torch.where(side == 0, lo, torch.where(side == 1, hi, along))
-        wy = torch.where(side == 2, lo, torch.where(side == 3, hi, along))
         nx = (side == 0).float() - (side == 1).float()
         ny = (side == 2).float() - (side == 3).float()
         inward = torch.atan2(ny, nx)
+        along_y = U(lo_y + 2.0, hi_y - 2.0)
+        along_x = U(lo_x + 2.0, hi_x - 2.0)
+        # Distance from the pinned robot's centre to the wall behind it
+        o_wall_pad = across(o_len, o_wid, self.oa[idx], inward) + 0.05
+        e_wall_pad = across(e_len, e_wid, self.ea[idx], inward) + 0.05
+        wall_pad = torch.where(spot == PINNING, e_wall_pad, o_wall_pad)
+        wx_face = torch.where(side == 0, saw_walls.inset_x0(along_y),
+                              torch.where(side == 1, ARENA_FT - saw_walls.inset_x1(along_y), along_x))
+        wy_face = torch.where(side == 2, saw_walls.inset_y0(along_x),
+                              torch.where(side == 3, torch.full_like(along_x, float(ARENA_FT)), along_y))
+        wx = wx_face + nx * wall_pad
+        wy = wy_face + ny * wall_pad
         slip = U(-1.0, 1.0)
         out_e = across(o_len, o_wid, self.oa[idx], inward) + e_nose + U(0.1, 0.8)
         out_o = across(e_len, e_wid, self.ea[idx], inward) + o_nose + U(0.1, 0.8)
         ax, ay = wx + nx * out_e - ny * slip, wy + ny * out_e + nx * slip      # them, with us on the wall
         px, py = wx + nx * out_o - ny * slip, wy + ny * out_o + nx * slip      # us, with them on the wall
 
-        # A place tucked into a corner, and one further out toward the middle
-        cx, cy = torch.where(coin(), lo, hi), torch.where(coin(), lo, hi)
+        # A place tucked into a true BattleBox corner (clear of the y=0 band), and one further out
+        c_pad = torch.maximum(o_len, o_wid) + 0.25
+        cx = torch.where(coin(), c_pad, ARENA_FT - c_pad)
+        cy = torch.where(coin(), saw_walls.BAND_FT + c_pad, ARENA_FT - c_pad)
         sx, sy = torch.sign(ARENA_FT / 2 - cx), torch.sign(ARENA_FT / 2 - cy)
         kx, ky = cx + sx * U(0.0, 2.5), cy + sy * U(0.0, 2.5)
         out, reach = torch.atan2(sy, sx) + U(-0.5, 0.5), U(6.0, 11.0)
@@ -737,8 +767,8 @@ class SawEnv(BattleEnv):
                    torch.where(spot == CONTACT, contact, torch.where(spot == PINNING, pinning, free))))
 
         n_ox, n_oy = pick(wx, kx, ox, px, ox), pick(wy, ky, oy, py, oy)
-        n_ex = pick(ax, fx, bx, wx, self.ex[idx]).clamp(lo, hi)
-        n_ey = pick(ay, fy, by, wy, self.ey[idx]).clamp(lo, hi)
+        n_ex = pick(ax, fx, bx, wx, self.ex[idx]).clamp(lo_x, hi_x)
+        n_ey = pick(ay, fy, by, wy, self.ey[idx]).clamp(lo_y, hi_y)
         at_us = torch.atan2(n_oy - n_ey, n_ox - n_ex)             # the heading that points them at us
         # With the upper hand we open with the weapon on them: the nose of a hammer saw, the tail of a vert
         ours_on = torch.where(self.saw_o.vert[idx], 0.0, math.pi)
@@ -747,14 +777,12 @@ class SawEnv(BattleEnv):
         n_ea = torch.where(pressing, angle_wrap(at_us + U(-0.25, 0.25)), self.ea[idx])
 
         # Keep the ordinary start wherever the new one would put the robots
-        # inside each other. Three of the four walls carry hazards, so being
-        # pinned or cornered on one is part of the drill; the other two starts
-        # keep our body clear of them.
+        # inside each other or buried inside a solid wall/bulge.
         inside, _, _, _ = body_contact(n_ex - n_ox, n_ey - n_oy, torch.cos(n_oa), torch.sin(n_oa),
                                        torch.cos(n_ea), torch.sin(n_ea), o_len, o_wid, e_len, e_wid)
-        trapped = (spot == PINNED) | (spot == CORNERED)
-        ok = ((spot != FREE) & ~inside & (trapped | ~self._over_hazard(n_ox, n_oy, n_oa, o_len, o_wid))
-              & ~self.from_bell[idx])
+        o_in_wall = self._rim_penetration(n_ox, n_oy, n_oa, o_len, o_wid) > 0.15
+        e_in_wall = self._rim_penetration(n_ex, n_ey, n_ea, e_len, e_wid) > 0.15
+        ok = (spot != FREE) & ~inside & ~o_in_wall & ~e_in_wall & ~self.from_bell[idx]
         pressing = ok & pressing
         self.spot[idx] = torch.where(ok, spot, FREE)
 
@@ -1143,7 +1171,8 @@ class SawEnv(BattleEnv):
         self.retreat = torch.where(so.blow > 0, RETREAT_S, (self.retreat - DT * live).clamp(min=0.0))
         self.last_dist = dist
         speed = torch.sqrt(self.ovx ** 2 + self.o_drift ** 2)
-        self._add_reward(RW_TIME, -self.r_slow * DT * (1.0 - speed / V_MAX_FT).clamp(0.0, 1.0) * (live & (self.o_stun <= 0)))
+        self._add_reward(RW_TIME, -self.r_slow * DT * (1.0 - speed / self.our.v_max.clamp(min=1.0)).clamp(0.0, 1.0)
+                         * (live & (self.o_stun <= 0)))
 
         # Score. On the scorecard a unit taken is a unit taken. In the reward
         # what their weapon does to us counts R_TAKEN_SHARE of that: the team
@@ -1221,17 +1250,17 @@ class SawEnv(BattleEnv):
     # ── Observation ───────────────────────────────────────────────────────
 
     def _weapon_obs(self, weapon, prev_action, half_len, half_wid, no_arm=None, no_blade=None, idx=None):
-        """The six columns the saw rules add to the observation, for one
-        robot. ``no_arm`` and ``no_blade`` mark the robots that do not report
-        that reading; it is -1 for them."""
+        """The six columns the saw rules add after the base observation, for one
+        robot. Absent sensor readings are set to 0.0 (explicit presence flags
+        live in observation columns 44 and 45)."""
         sel = self._ar if idx is None else idx
         noise = lambda sigma: torch.randn(sel.numel(), device=DEVICE) * sigma
         arm = (weapon.arm[sel] + noise(ARM_NOISE)).clamp(0.0, 1.0)
         blade = (weapon.blade[sel] + noise(BLADE_NOISE)).clamp(0.0, 1.0)
         if no_arm is not None:
-            arm = torch.where(no_arm[sel], -1.0, arm)
+            arm = torch.where(no_arm[sel], 0.0, arm)
         if no_blade is not None:
-            blade = torch.where(no_blade[sel], -1.0, blade)
+            blade = torch.where(no_blade[sel], 0.0, blade)
         return torch.stack([prev_action[sel, 2], prev_action[sel, 3], arm, blade,
                             half_len[sel] - 2.0, half_wid[sel] - 2.0], dim=1)
 
@@ -1268,15 +1297,25 @@ class SawEnv(BattleEnv):
         return card if idx is None else {key: v[idx] for key, v in card.items()}
 
     def _observe(self, idx=None):
+        sel = self._ar if idx is None else idx
+        has_arm = ~self.no_arm_reading[sel]
+        has_blade = ~self.no_blade_reading[sel]
         base = torch.cat([self.observer.observe(self.prev_action, idx=idx),
                           self._weapon_obs(self.saw_o, self.prev_action, self.o_len, self.o_wid,
                                            no_arm=self.no_arm_reading, no_blade=self.no_blade_reading, idx=idx)], dim=1)
         if idx is None:
-            self.gate.advance(CTRL_DT, base, self._blade_sent, self._thr_sent, self.arm_gate)
-        hdg, card = self._heading_cols(idx), self._card(idx)
-        ready = self.gate.ready(base[:, 27], idx)
+            self.gate.advance(CTRL_DT, base, self._blade_sent, self._thr_sent, self.arm_gate, has_arm=has_arm)
+        if self._any_hdg_mode:
+            hdg = self._heading_cols(idx)
+            hdg_for_gate = hdg
+        else:
+            hdg = self._zero_hdg if idx is None else self._zero_hdg[idx]
+            hdg_for_gate = None
+        card = self._card(idx)
+        ready = self.gate.ready(base[:, 27], idx, has_blade=has_blade)
         more = {} if self.gate_shrink is None else {"shrink": float(self.gate_shrink)}
-        open_ = self.gate.open(base, card, hdg, idx, rule=self.gate_rule, **more)
+        open_, gap = self.gate.open_with_gap(base, card, hdg_for_gate, idx, rule=self.gate_rule,
+                                             has_blade=has_blade, **more)
         if idx is None:
             self.gate_run = torch.where(open_, self.gate_run + 1, 0)
             open_ = self.gate_run >= self.gate_persist
@@ -1294,14 +1333,16 @@ class SawEnv(BattleEnv):
                              left.clamp(min=0).float() * DT / 180.0, open_.float(),
                              (kind == W_VERT).float(), (kind == W_DRUM).float(), (kind == W_HORIZ).float(),
                              card["len"] - 2.0, card["wid"] - 2.0], dim=1)
-        return torch.cat([base, extra, hdg], dim=1)
+        tail = torch.stack([has_arm.float(), has_blade.float(),
+                            torch.exp(-gap / 2.0), ready.float()], dim=1)
+        return torch.cat([base, extra, hdg, tail], dim=1)
 
     def privileged(self):
-        """(n, PRIV_DIM) of the true state as it is now, for a critic that is
-        used in training only: what the policy cannot see and the value of
-        a state depends on."""
+        """(n, PRIV_DIM) of the true state and randomized physics/sensor
+        parameters as they are now, for the decoupled training-only critic."""
         so, se, F = self.saw_o, self.saw_e, self.field
         f = lambda t: t.float()
+        z = torch.zeros_like(self.ox)
         to_us = angle_wrap(torch.atan2(self.oy - self.ey, self.ox - self.ex) - self.ea)
         left = (self.horizon - self.steps).clamp(min=0).float() * DT / 180.0
         cos_o, sin_o = torch.cos(self.oa), torch.sin(self.oa)
@@ -1318,9 +1359,51 @@ class SawEnv(BattleEnv):
         last = [left, self.horizon.float() * DT / 180.0, (f(self.gate.swings_left()) / 10.0).clamp(max=3.0),
                 (f(self.gate.budget) / 10.0).clamp(max=3.0), f(self.gate_open), f(self.from_bell),
                 f(self.hdg_mode) / 2.0, f(legal)]
-        out = torch.cat([torch.stack(cols, 1), types, torch.stack(tail, 1), kinds, torch.stack(last, 1)], dim=1)
+        own_kin = [self.ovx / V_MAX_FT, self.o_drift / V_MAX_FT, self.o_omega / YAW_RATE_MAX,
+                   (self.o_stun / STUN_S).clamp(0.0, 2.0), (self.o_air / AIR_S).clamp(0.0, 2.0), f(self.o_squeezed),
+                   (self.e_stun / STUN_S).clamp(0.0, 2.0), (self.e_air / AIR_S).clamp(0.0, 2.0), f(self.touching)]
+        sens = [self.observer.bias[:, 0] / 0.5, self.observer.bias[:, 1] / 0.5, self.observer.bias[:, 4] / 0.3,
+                f(self.observer.lost) if self.observer.lost is not None else z,
+                f(self.observer.lost_own) if self.observer.lost_own is not None else z]
+        plant = [self.our.v_max / V_MAX_FT, self.rev, self.our.grip_s / GRIP_STATIC_FT,
+                 self.our.yaw_cap / YAW_RATE_MAX, self.our.dalpha / (ALPHA_MAX_RPS2 * DT),
+                 self.our.ctrl_alpha, self.our.bleed, self.our.pull / 0.1, self.our.yaw_gain,
+                 (self.cmd_lag.float() * DT) / 0.15, (self.observer.lag.float() * DT) / 0.15,
+                 so.power, so.tau, so.gyro, self.armour_o, self.armour_e]
+        out = torch.cat([torch.stack(cols, 1), types, torch.stack(tail, 1), kinds,
+                         torch.stack(last + own_kin + sens + plant, 1)], dim=1)
         assert out.shape[1] == PRIV_DIM
         return out
+
+    def aux_targets(self):
+        """(targets (n, AUX_DIM), mask (n, AUX_DIM)) for supervised auxiliary
+        prediction heads on the actor RNN during training. Forces the actor's
+        recurrent state to infer hidden opponent heading, true kinematics,
+        heading bias, weapon state and randomized plant parameters."""
+        so, se = self.saw_o, self.saw_e
+        to_us = angle_wrap(torch.atan2(self.oy - self.ey, self.ox - self.ex) - self.ea)
+        cont = torch.stack([
+            torch.cos(to_us), torch.sin(to_us),
+            se.blade,
+            self.ovx / V_MAX_FT, self.o_drift / V_MAX_FT,
+            (self.observer.bias[:, 4] / 0.3).clamp(-3.0, 3.0),
+            so.arm, so.blade,
+            self.our.v_max / V_MAX_FT,
+            self.our.ctrl_alpha,
+            self.our.grip_s / GRIP_STATIC_FT,
+            self.our.pull / 0.1,
+            (self.cmd_lag + self.observer.lag).float() * DT / 0.25,
+            self.our.yaw_cap / YAW_RATE_MAX,
+        ], dim=1)
+        binary = torch.stack([se.dead.float(), (self.o_stun > 0).float()], dim=1)
+        targets = torch.cat([cont, binary], dim=1)
+        armed = self.opponents.armed.float()
+        ones = torch.ones_like(armed)
+        mask = torch.stack([armed, armed, armed,
+                            ones, ones, ones, ones, ones, ones, ones, ones, ones, ones, ones,
+                            armed, ones], dim=1)
+        assert targets.shape[1] == AUX_DIM and cont.shape[1] == AUX_CONT_DIM and binary.shape[1] == AUX_BIN_DIM
+        return targets, mask
 
     def _info(self, obs):
         info = super()._info(obs)

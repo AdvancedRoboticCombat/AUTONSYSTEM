@@ -328,11 +328,14 @@ class Observer:
     ``camera`` to None on a live Observer goes back to the classic sensors.
     """
 
-    def __init__(self, n, hazards, ranges=RANGES, ring=_OBS_RING, cols=7, camera=None):
+    def __init__(self, n, hazards, ranges=RANGES, ring=_OBS_RING, cols=7, camera=None,
+                 wall_rays_fn=None, ray_range=RAY_RANGE_FT):
         self.n = n
         self.ranges = ranges
         self.ring_n = ring
         self.camera = camera
+        self.wall_rays_fn = wall_rays_fn
+        self.ray_range = float(ray_range)
         # Saw rules: (n,) bool each, the tracker has lost the other robot, or
         # ours, and goes on reporting the last fix. None: it never does.
         self.lost = None
@@ -341,7 +344,7 @@ class Observer:
         self.hazards_flat = hazards.flatten()
         self.has_hazards  = bool(hazards.any())
         self.ray_angles = torch.arange(N_RAYS, device=DEVICE) * (2 * math.pi / N_RAYS)
-        self.ray_t = torch.arange(RAY_STEP_FT, RAY_RANGE_FT + 1e-6, RAY_STEP_FT, device=DEVICE)
+        self.ray_t = torch.arange(RAY_STEP_FT, self.ray_range + 1e-6, RAY_STEP_FT, device=DEVICE)
 
         f = lambda *shape: torch.zeros(*shape, device=DEVICE)
         # Truth history at physics rate: x, y, heading, speed, yaw rate, other x, other y (, other heading)
@@ -510,23 +513,27 @@ class Observer:
 
     def _rays(self, x, y, a):
         """Distance along each body-frame ray to the wall (exact) or the first
-        hazard cell (marched), as a fraction of RAY_RANGE_FT."""
-        lo, hi = WALL_CLAMP_IN, ARENA_FT - WALL_CLAMP_IN
+        hazard cell (marched), as a fraction of ``self.ray_range``. When
+        ``wall_rays_fn`` is set (saw rules), uses analytical ray-AABB wall
+        intersections directly on (n, N_RAYS) without 3D grid marching."""
         ang = a.unsqueeze(1) + self.ray_angles
         cx, sy = torch.cos(ang), torch.sin(ang)
         x1, y1 = x.unsqueeze(1), y.unsqueeze(1)
+        if self.wall_rays_fn is not None:
+            return self.wall_rays_fn(x1, y1, cx, sy, self.ray_range) / self.ray_range
+        lo, hi = WALL_CLAMP_IN, ARENA_FT - WALL_CLAMP_IN
         tiny = 1e-6
         tx = torch.where(cx > 0, (hi - x1) / cx.clamp(min=tiny), (lo - x1) / cx.clamp(max=-tiny))
         ty = torch.where(sy > 0, (hi - y1) / sy.clamp(min=tiny), (lo - y1) / sy.clamp(max=-tiny))
-        reach = torch.minimum(tx, ty).clamp(0.0, RAY_RANGE_FT)
+        reach = torch.minimum(tx, ty).clamp(0.0, self.ray_range)
         if self.has_hazards:
             px = (x1.unsqueeze(2) + cx.unsqueeze(2) * self.ray_t).long().clamp(0, ARENA_FT - 1)
             py = (y1.unsqueeze(2) + sy.unsqueeze(2) * self.ray_t).long().clamp(0, ARENA_FT - 1)
             blocked = self.hazards_flat[py * ARENA_FT + px]
             first = torch.where(blocked, self.ray_t.expand_as(blocked),
-                                torch.full_like(blocked, RAY_RANGE_FT, dtype=torch.float32)).amin(dim=2)
+                                torch.full_like(blocked, self.ray_range, dtype=torch.float32)).amin(dim=2)
             reach = torch.minimum(reach, first)
-        return reach / RAY_RANGE_FT
+        return reach / self.ray_range
 
 
 # ─── Fight ────────────────────────────────────────────────────────────────
@@ -605,6 +612,10 @@ class BattleEnv:
         """Our observer's camera (see Observer); None: the classic sensors."""
         return None
 
+    def _observer_kw(self):
+        """Extra kwargs for our Observer (saw rules use analytical wall rays)."""
+        return {}
+
     def __init__(self, n, stage="combat", p=0.0, auto_reset=True):
         assert stage in ("combat", "pretrain")
         self.n, self.stage, self.p, self.auto_reset = n, stage, p, auto_reset
@@ -639,7 +650,7 @@ class BattleEnv:
 
         # Sensors: ours, and the enemy's own (used only by self-play opponents, which have no camera model)
         self.observer    = Observer(n, self.hazards, self.ranges, ring=self.obs_ring, cols=self.obs_cols,
-                                    camera=self._camera_spec())
+                                    camera=self._camera_spec(), **self._observer_kw())
         self.en_observer = Observer(n, self.hazards, self.ranges, ring=_OBS_RING, cols=self.obs_cols, camera=None)
         self.observer.speed_from_track = self.en_observer.speed_from_track = self.speed_from_track
 
@@ -751,8 +762,8 @@ class BattleEnv:
         self.phi[idx] = self._potential()[idx]
 
         self.observer.reset(idx, self._truth())
-        self.en_observer.reset(idx, self._truth(mirror=True))
         if self.selfplay is not None:
+            self.en_observer.reset(idx, self._truth(mirror=True))
             self.selfplay.reset(idx)
 
     def _adjust_start(self, idx):

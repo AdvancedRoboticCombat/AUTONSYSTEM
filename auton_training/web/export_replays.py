@@ -63,6 +63,8 @@ def export(checkpoint, panels=("T", "F"), fights=4, seconds=180.0, swings=10, re
         gated = gate_from_meta(meta)
         env = make_env("saw", n, "combat", p=0.68, auto_reset=False, scenario=sc, arm_gate=gated)
         env.gate_rule = meta.get("gate_rule") or "heading"
+        if meta.get("gate_persist"):
+            env.gate_persist = int(meta["gate_persist"])
         obs = env.reset()
         state = agent.initial_state(n, DEVICE)
         fresh = torch.ones(n, device=DEVICE)

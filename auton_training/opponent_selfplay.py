@@ -11,14 +11,14 @@ Classic rules only: the saw-v8 environment refuses a self-play opponent
 """
 import torch
 
-from agent import Agent, load_checkpoint
+from agent import Agent, load_agent, slice_state, scatter_state
 from config import DEVICE, OBS_DIM, ACT_DIM
 
 
 class SelfPlayController:
     def __init__(self, n, obs_dim=OBS_DIM, act_dim=ACT_DIM):
         self.n = n
-        self.agent = Agent(obs_dim, act_dim).to(DEVICE).eval()
+        self.agent = Agent(obs_dim, act_dim, decoupled=False).to(DEVICE).eval()
         for prm in self.agent.parameters():
             prm.requires_grad_(False)
         self.state = self.agent.initial_state(n, DEVICE)
@@ -27,8 +27,11 @@ class SelfPlayController:
         self.path = None
 
     def load(self, path):
-        """Swap in the weights of another snapshot."""
-        load_checkpoint(path, self.agent, DEVICE)
+        """Swap in the weights of another snapshot (supports any Agent architecture)."""
+        self.agent, _ = load_agent(path, DEVICE)
+        for prm in self.agent.parameters():
+            prm.requires_grad_(False)
+        self.state = self.agent.initial_state(self.n, DEVICE)
         self.path = path
         self.fresh.fill_(1.0)
 
@@ -48,10 +51,9 @@ class SelfPlayController:
         action = torch.zeros(self.n, self.agent.act_dim, device=DEVICE)
         idx = mask.nonzero(as_tuple=False).squeeze(1)
         if idx.numel() > 0:
-            h, c = self.state
-            act, (h_new, c_new) = self.agent.act_deterministic(
-                obs[idx], (h[:, idx].contiguous(), c[:, idx].contiguous()), self.fresh[idx])
-            h[:, idx], c[:, idx] = h_new, c_new
+            act, new_state = self.agent.act_deterministic(
+                obs[idx], slice_state(self.state, idx), self.fresh[idx])
+            scatter_state(self.state, idx, new_state)
             action[idx] = act
             self.fresh[idx] = 0.0
         self.prev_action = action

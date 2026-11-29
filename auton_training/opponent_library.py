@@ -139,14 +139,20 @@ RESPIN_FT         = 10.0          # backing away while we are within this, stand
 # case of "come in from where the weapon is not". Gone by p = MIX_FULL_AT.
 SHARP_MIX_EARLY = {DRIFTER: .30, TURRET: .14, PURSUER: .25, CHARGER: .14, WEAVER: .07, EVADER: .10}
 
-# ─── Fixed driver constants ───────────────────────────────────────────────
-OU_AIM_TAU   = 0.30     # s, how long an aim error persists
-PAUSE_HZ     = 0.03     # per second, chance of stopping to reassess
-KILL_RADIUS  = 5.0      # ft, inside this they steer at us, not at the lead point
-AVOID_MARGIN = 2.5      # ft, start steering off a wall or hazard this far out
-STEER_KP     = 8.0      # 1/s, proportional steering gain near zero error
-VEL_SLOTS    = 4        # control steps their estimate of our velocity spans
-_RING        = int(1.2 / CTRL_DT) + VEL_SLOTS + 2   # perception history slots
+# ─── Fixed driver constants (randomized per fight in sharp mode) ──────────
+OU_AIM_TAU      = 0.30     # s, how long an aim error persists
+PAUSE_HZ        = 0.03     # per second, chance of stopping to reassess
+KILL_RADIUS     = 5.0      # ft, inside this they steer at us, not at the lead point
+AVOID_MARGIN    = 2.5      # ft, start steering off a wall or hazard this far out
+STEER_KP        = 8.0      # 1/s, proportional steering gain near zero error
+GUARD_FT_DR     = (6.5, 11.5)
+GUARD_RAD_DR    = (0.7, 1.3)
+RESPIN_FT_DR    = (7.5, 13.0)
+KILL_RADIUS_DR  = (3.5, 6.5)
+STEER_KP_DR     = (5.5, 10.5)
+AVOID_MARGIN_DR = (1.8, 3.5)
+VEL_SLOTS       = 4        # control steps their estimate of our velocity spans
+_RING           = int(1.2 / CTRL_DT) + VEL_SLOTS + 2   # perception history slots
 
 
 def _lerp(a, b, t):
@@ -218,6 +224,13 @@ class OpponentMixture:
         self.guards = torch.zeros(n, dtype=torch.bool, device=DEVICE)
         self.respins = torch.zeros(n, dtype=torch.bool, device=DEVICE)
         self.respin_at = f()
+        # Per-opponent driver thresholds (constants in classic, randomized in sharp)
+        self.guard_ft = f(GUARD_FT)
+        self.guard_rad = f(GUARD_RAD)
+        self.respin_ft = f(RESPIN_FT)
+        self.kill_radius = f(KILL_RADIUS)
+        self.steer_kp = f(STEER_KP)
+        self.avoid_margin = f(AVOID_MARGIN)
 
         # Behaviour state
         self.phase   = torch.zeros(n, dtype=torch.long, device=DEVICE)   # 0 setup, 1 attack, 2 recover
@@ -288,6 +301,12 @@ class OpponentMixture:
             scripted = armed & (types != SELFPLAY) & (types != DRIFTER)
             self.respins[idx] = scripted & (torch.rand(k, device=DEVICE) < _lerp(*RESPIN_SHARE, p))
             self.respin_at[idx] = _U(k, *RESPIN_AT)
+            self.guard_ft[idx] = _U(k, *GUARD_FT_DR)
+            self.guard_rad[idx] = _U(k, *GUARD_RAD_DR)
+            self.respin_ft[idx] = _U(k, *RESPIN_FT_DR)
+            self.kill_radius[idx] = _U(k, *KILL_RADIUS_DR)
+            self.steer_kp[idx] = _U(k, *STEER_KP_DR)
+            self.avoid_margin[idx] = _U(k, *AVOID_MARGIN_DR)
         else:
             guards = torch.zeros(k, dtype=torch.bool, device=DEVICE)
         self.guards[idx] = guards
@@ -378,7 +397,7 @@ class OpponentMixture:
         horizon = self.lead * (self.react + (d / (evx.abs() + 8.0)).clamp(max=1.0))
         ax  = (tx + tvx * horizon).clamp(lo, hi)
         ay  = (ty + tvy * horizon).clamp(lo, hi)
-        aim = torch.where(d < KILL_RADIUS, bearing, torch.atan2(ay - ey, ax - ex))
+        aim = torch.where(d < self.kill_radius, bearing, torch.atan2(ay - ey, ax - ex))
         off_nose = angle_wrap(bearing - ea).abs()
 
         is_turret  = T == TURRET
@@ -495,7 +514,7 @@ class OpponentMixture:
         # whatever attack they were on is over.
         exposed = None
         if self.sharp:
-            exposed = self.guards & (d < GUARD_FT) & (off_nose > GUARD_RAD)
+            exposed = self.guards & (d < self.guard_ft) & (off_nose > self.guard_rad)
             g = torch.where(exposed, bearing, g)
             u = torch.where(exposed, torch.where(off_nose > 1.6, 0.5, -0.3) * self.throttle, u)
             broken = exposed & attack
@@ -510,7 +529,7 @@ class OpponentMixture:
             winding = self.respins & (blade < self.respin_at)
             clear = torch.where(off_nose > 1.6, 1.0, -1.0) * self.throttle
             g = torch.where(winding, bearing, g)
-            u = torch.where(winding, torch.where(d < RESPIN_FT, clear, 0.0), u)
+            u = torch.where(winding, torch.where(d < self.respin_ft, clear, 0.0), u)
             broken = winding & attack
             self.phase   = torch.where(broken, 2, self.phase)
             self.t_phase = torch.where(broken, U(0.15, 0.35), self.t_phase)
@@ -533,7 +552,7 @@ class OpponentMixture:
         lx, ly = ex + torch.cos(g) * reach, ey + torch.sin(g) * reach
         clear = torch.minimum(torch.minimum(lx - lo, hi - lx), torch.minimum(ly - lo, hi - ly))
         hz = self.hazard_dist[ly.long().clamp(0, ARENA_FT - 1), lx.long().clamp(0, ARENA_FT - 1)] - 1.0
-        swerve = ((AVOID_MARGIN - torch.minimum(clear, hz)) / AVOID_MARGIN).clamp(0.0, 1.0) * 0.9
+        swerve = ((self.avoid_margin - torch.minimum(clear, hz)) / self.avoid_margin).clamp(0.0, 1.0) * 0.9
         avoid  = (u > 0.05) & ((d > 7.0) | ~self.armed)
         to_centre = torch.atan2(ARENA_FT / 2 - ey, ARENA_FT / 2 - ex)
         g = torch.where(avoid, g + angle_wrap(to_centre - g) * swerve, g)
@@ -546,7 +565,7 @@ class OpponentMixture:
             authority = torch.where(exposed, 1.0, authority)
         if winding is not None:
             authority = torch.where(winding, 1.0, authority)
-        rate  = torch.minimum(torch.sqrt(1.4 * alpha * err.abs()), STEER_KP * err.abs()) * self.steer
+        rate  = torch.minimum(torch.sqrt(1.4 * alpha * err.abs()), self.steer_kp * err.abs()) * self.steer
         omega = torch.sign(err) * torch.minimum(rate, par.yaw_cap * authority)
         # Ease off the throttle while pointed the wrong way
         aligned  = torch.cos(err).clamp(min=0.0) ** 1.5

@@ -80,33 +80,60 @@ def body_gap1(px, py, cx, cy, c, s, half_len, half_wid):
     return torch.sqrt(out_x * out_x + out_y * out_y)
 
 
+_DISC_CACHE = {}
+_CONTACT_CACHE = {}
+
+
+def _disc_lin(device, dtype):
+    key = (device, dtype)
+    t = _DISC_CACHE.get(key)
+    if t is None:
+        t = torch.linspace(-1.0, 1.0, EN_FRONT_DISCS, device=device, dtype=dtype)
+        _DISC_CACHE[key] = t
+    return t
+
+
+def _contact_frac(device, dtype):
+    key = (device, dtype)
+    t = _CONTACT_CACHE.get(key)
+    if t is None:
+        t = torch.arange(1, GATE_CONTACT_SAMPLES + 1, device=device, dtype=dtype) / GATE_CONTACT_SAMPLES
+        _CONTACT_CACHE[key] = t
+    return t
+
+
 def front_discs(ex, ey, c, s, fore, wide):
     """(n, EN_FRONT_DISCS) x and y of a spinner's front-disc centres, as
     saw_env.Weapon.front_discs: ``fore`` ahead of the centre, spread ``wide``
     to either side."""
-    lat = wide.unsqueeze(1) * torch.linspace(-1.0, 1.0, EN_FRONT_DISCS, device=wide.device, dtype=wide.dtype)
+    lat = wide.unsqueeze(1) * _disc_lin(wide.device, wide.dtype)
     return ((ex + c * fore).unsqueeze(1) - s.unsqueeze(1) * lat,
             (ey + s * fore).unsqueeze(1) + c.unsqueeze(1) * lat)
 
 
-def landing_class(fx, fy, tip, ex, ey, ea, e_len, e_wid, kind, fore, wide, rad, guard, front_margin, shrink=0.0):
+def landing_class(fx, fy, tip, ex, ey, ea, e_len, e_wid, kind, fore, wide, rad, guard, front_margin, shrink=0.0,
+                  body_only=False, return_gap=False):
     """Where a hammer landing at (fx, fy) with tip radius ``tip`` comes down
     on the opponent body (ex, ey, ea, e_len, e_wid) carrying weapon (kind,
     fore, wide, rad). ``guard`` (bool) marks rows whose weapon guards its
     surroundings (in SawEnv._rules: spinner & (~horizontal | spinning)).
     ``front_margin`` is (n,) or a float, ``shrink`` a float >= 0.
 
-    Returns (legal, side, floor), bool each: on their body off the weapon
-    side, on their weapon side (or their blade), on the floor. Exactly one
-    is True per row. At shrink 0 this is SawEnv._rules bit for bit. A
-    positive shrink makes our contact radius smaller and widens the keep-out
-    round their front and round their discs, so it only ever removes legal
-    landings."""
+    Returns (legal, side, floor), bool each (plus ``gap`` in ft when
+    ``return_gap=True``): on their body off the weapon side, on their weapon
+    side (or their blade), on the floor. Exactly one is True per row. At shrink
+    0 this is SawEnv._rules bit for bit. When ``body_only=True`` (no heading
+    reading under rule='body', so kind is W_NONE everywhere), skips the front
+    disc calculations entirely."""
     c, s = torch.cos(ea), torch.sin(ea)
+    t_in = tip - shrink
+    gap = body_gap1(fx, fy, ex, ey, c, s, e_len, e_wid)
+    f_in = gap < t_in
+    if body_only:
+        false = torch.zeros_like(f_in)
+        return (f_in, false, ~f_in, gap) if return_gap else (f_in, false, ~f_in)
     spinner = (kind == W_VERT) | (kind == W_DRUM) | (kind == W_HORIZ)
     m = front_margin + shrink
-    t_in = tip - shrink
-    f_in = body_gap1(fx, fy, ex, ey, c, s, e_len, e_wid) < t_in
     dx, dy = front_discs(ex, ey, c, s, fore, wide)
     d2 = (fx.unsqueeze(1) - dx) ** 2 + (fy.unsqueeze(1) - dy) ** 2
     meet_r = (d2 < ((t_in + rad) ** 2).unsqueeze(1)).any(dim=1)                 # touching one of their discs
@@ -114,6 +141,8 @@ def landing_class(fx, fy, tip, ex, ey, ea, e_len, e_wid, kind, fore, wide, rad, 
     ahead = c * (fx - ex) + s * (fy - ey) - e_len                               # ft past their front edge
     zone = (spinner & (ahead > -m)) | near
     on = f_in | (guard & meet_r)
+    if return_gap:
+        return f_in & ~zone, on & zone, ~on, gap
     return f_in & ~zone, on & zone, ~on
 
 
@@ -229,7 +258,7 @@ def stop_at_contact(d, landing, cal, e_len, e_wid):
                             g(cal.half_len), g(cal.half_wid), g(e_len), g(e_wid))
 
     k = GATE_CONTACT_SAMPLES
-    ts = T.unsqueeze(1) * (torch.arange(1, k + 1, device=T.device, dtype=T.dtype) / k)
+    ts = T.unsqueeze(1) * _contact_frac(T.device, T.dtype)
     hit_s = touch_at(ts)                                                      # (n, k)
     later = hit_s.any(dim=1)
     hi = torch.where(hit_s, ts, 2.0 * T.unsqueeze(1)).amin(dim=1)             # first touching sample
@@ -343,18 +372,20 @@ class ArmGate:
         self.t_phase = torch.where(off & fall, 0.0, self.t_phase)
         return arm_out, fire, rise
 
-    def advance(self, dt, base_obs, blade_sent, thr_sent, enabled):
+    def advance(self, dt, base_obs, blade_sent, thr_sent, enabled, has_arm=None):
         """Once per control step, after the step's physics, on the new
         observation's columns 0..29 (``base_obs``, (n, >= 30)), before
         ready/open. ``blade_sent``, ``thr_sent``: the blade and throttle
         commands that went out this step (what reached the radio, not the
-        policy's raw output). Moves the timers and phases, the blade estimate
-        and the staleness counters."""
+        policy's raw output). ``has_arm`` ((n,) bool or None) tells whether
+        an arm sensor is present (None falls back to ``arm_read > -0.5``).
+        Moves the timers and phases, the blade estimate and the staleness
+        counters."""
         en = self._en(enabled)
         cal = self.cal
         arm_read = base_obs[:, 26]
         self.t_phase = self.t_phase + dt
-        has_arm = arm_read > GATE_READ_PRESENT
+        has_arm = (arm_read > GATE_READ_PRESENT) if has_arm is None else has_arm.bool()
         # Down: the reading says so, or (no reading) the slowest the arm can be has passed
         t_land = cal.cmd_lat + GATE_LAT_PAD_S + ARM_DOWN * cal.fire_s * GATE_TIME_MARGIN
         t_back = cal.cmd_lat + GATE_LAT_PAD_S + cal.retract_s * GATE_TIME_MARGIN
@@ -395,52 +426,57 @@ class ArmGate:
         self.warm_n = torch.where(stale, 0, self.warm_n + 1)
         self.last_e, self.last_o = e.clone(), o.clone()
 
-    def ready(self, blade_read, idx=None):
+    def ready(self, blade_read, idx=None, has_blade=None):
         """Arm parked, a whole swing left, blade up to speed (the reading
         when there is one, else the estimate). (k,) bool."""
-        blade_ok = torch.where(blade_read > GATE_READ_PRESENT, blade_read >= GATE_BLADE_READY,
+        present = (blade_read > GATE_READ_PRESENT) if has_blade is None else has_blade.bool()
+        blade_ok = torch.where(present, blade_read >= GATE_BLADE_READY,
                                _sel(self.blade_est, idx) >= GATE_BLADE_READY)
         return (_sel(self.phase, idx) == G_PARKED) & (self.swings_left(idx) >= 1) & blade_ok
 
-    def open(self, obs, card, hdg_cols, idx=None, front_margin=GATE_FRONT_MARGIN_FT, shrink=GATE_SHRINK_FT,
-             rule="heading"):
-        """Whether a fire on the next control step is allowed, (k,) bool.
-        ``obs``: the observation's columns 0..29 (k, >= 30); ``card``: dict of
-        (k,) tensors kind, len, wid, fore, rad, wide (the opponent card);
-        ``hdg_cols``: columns 38..43 (k, 6) or None. Their weapon is always
-        assumed live and guarding.
-
-        ``rule`` says what to do in rows with no heading reading, where which
-        way they point is only a guess (their_heading): "heading" trusts the
-        guess and keeps the hammer off the weapon side it implies; "body"
-        asks only that the hammer comes down on their body, and leaves the
-        side it lands on to the policy."""
+    def open_with_gap(self, obs, card, hdg_cols, idx=None, front_margin=GATE_FRONT_MARGIN_FT, shrink=GATE_SHRINK_FT,
+                      rule="heading", has_blade=None):
+        """Like open(), and also returns the predicted hammer-landing distance
+        (ft) to the opponent's body rectangle (0 when predicted to land on it),
+        so the policy gets a smooth proximity feature alongside the binary gate."""
         d = decode_obs(obs)
         h = their_heading(d, hdg_cols)
         cal = self.cal.rows(idx)
         fx, fy, ex, ey, ea = stop_at_contact(d, predict_landing(d, h, cal), cal, card["len"], card["wid"])
         kind = card["kind"]
+        body_only = False
         if rule == "body":
-            read = torch.zeros_like(kind, dtype=torch.bool) if hdg_cols is None else (
-                (hdg_cols[:, 0] > 0.5) | (hdg_cols[:, 3] > 0.5))
-            kind = torch.where(read, kind, W_NONE)
-            # A camera that gives headings and has dropped this frame is not a camera that gives none: the
-            # arm waits for the next reading instead of falling back to the looser rule
-            if idx is None:
-                self.had_hdg |= read
+            if hdg_cols is None:
+                kind = torch.full_like(kind, W_NONE)
+                blind = _sel(self.had_hdg, idx)
+                body_only = True
             else:
-                self.had_hdg[idx] |= read
-            blind = _sel(self.had_hdg, idx) & ~read
+                read = (hdg_cols[:, 0] > 0.5) | (hdg_cols[:, 3] > 0.5)
+                kind = torch.where(read, kind, W_NONE)
+                # A camera that gives headings and has dropped this frame is not a camera that gives none: the
+                # arm waits for the next reading instead of falling back to the looser rule
+                if idx is None:
+                    self.had_hdg |= read
+                else:
+                    self.had_hdg[idx] |= read
+                blind = _sel(self.had_hdg, idx) & ~read
         elif rule != "heading":
             raise ValueError(f"unknown gate rule {rule!r}; choose heading or body")
         else:
             blind = torch.zeros_like(kind, dtype=torch.bool)
         spinner = (kind == W_VERT) | (kind == W_DRUM) | (kind == W_HORIZ)
-        legal, _, _ = landing_class(fx, fy, cal.tip, ex, ey, ea, card["len"], card["wid"], kind, card["fore"],
-                                    card["wide"], card["rad"], guard=spinner, front_margin=front_margin, shrink=shrink)
+        legal, _, _, gap = landing_class(fx, fy, cal.tip, ex, ey, ea, card["len"], card["wid"], kind, card["fore"],
+                                         card["wide"], card["rad"], guard=spinner, front_margin=front_margin,
+                                         shrink=shrink, body_only=body_only, return_gap=True)
         tracked = ((_sel(self.stale_n, idx) <= GATE_STALE_STEPS) & (_sel(self.stale_o, idx) <= GATE_STALE_STEPS)
                    & (_sel(self.warm_n, idx) >= GATE_WARM_STEPS))
-        return self.ready(d["blade_read"], idx) & legal & tracked & ~blind
+        return self.ready(d["blade_read"], idx, has_blade=has_blade) & legal & tracked & ~blind, gap
+
+    def open(self, obs, card, hdg_cols, idx=None, front_margin=GATE_FRONT_MARGIN_FT, shrink=GATE_SHRINK_FT,
+             rule="heading", has_blade=None):
+        """Whether a fire on the next control step is allowed, (k,) bool."""
+        return self.open_with_gap(obs, card, hdg_cols, idx=idx, front_margin=front_margin, shrink=shrink,
+                                  rule=rule, has_blade=has_blade)[0]
 
     def force_retract(self, mask):
         """Rows in ``mask`` that are firing or holding start retracting now."""

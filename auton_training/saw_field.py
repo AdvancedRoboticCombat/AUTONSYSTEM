@@ -73,12 +73,9 @@ def _U(k, lo, hi):
     return torch.empty(k, device=DEVICE).uniform_(lo, hi)
 
 
-def _mixture(k, table):
-    """k draws from a ((share, (lo, hi)), ...) table: one rand picks the part, one places the draw in it."""
-    shares = torch.tensor([s for s, _ in table], device=DEVICE).cumsum(0)
-    lo = torch.tensor([r[0] for _, r in table], device=DEVICE)
-    hi = torch.tensor([r[1] for _, r in table], device=DEVICE)
-    part = (torch.rand(k, device=DEVICE).unsqueeze(1) >= shares).sum(1).clamp(max=len(table) - 1)
+def _mixture(k, shares, lo, hi):
+    """k draws from a pre-allocated (shares_cumsum, lo, hi) mixture table."""
+    part = (torch.rand(k, device=DEVICE).unsqueeze(1) >= shares).sum(1).clamp(max=shares.numel() - 1)
     return lo[part] + (hi[part] - lo[part]) * torch.rand(k, device=DEVICE)
 
 
@@ -134,6 +131,12 @@ class SawField:
         self.card_kind = z(torch.long)
         self.card_len, self.card_wid = z(), z()
         self.card_fore, self.card_rad, self.card_wide = z(), z(), z()
+        # Hoisted device constants (avoids per-reset host->device copies inside step)
+        self._mph_shares = torch.tensor([s for s, _ in EN_MPH_MIX], device=DEVICE).cumsum(0)
+        self._mph_lo = torch.tensor([r[0] for _, r in EN_MPH_MIX], device=DEVICE)
+        self._mph_hi = torch.tensor([r[1] for _, r in EN_MPH_MIX], device=DEVICE)
+        self._traves_edges = torch.tensor([s for _, s in TRAVES_MIX], device=DEVICE).cumsum(0)
+        self._traves_tactics = torch.tensor([t for t, _ in TRAVES_MIX], dtype=torch.long, device=DEVICE)
 
     def before_opponents(self, idx, env):
         """Before the opponents are dealt: the profile, p and, for Traves-like
@@ -159,9 +162,7 @@ class SawField:
             p_k = torch.full((k,), float(env.p), device=DEVICE)
 
         r_tac = torch.rand(k, device=DEVICE)
-        edges = torch.tensor([s for _, s in TRAVES_MIX], device=DEVICE).cumsum(0)
-        tactics = torch.tensor([t for t, _ in TRAVES_MIX], dtype=torch.long, device=DEVICE)
-        tactic = tactics[(r_tac.unsqueeze(1) >= edges).sum(1).clamp(max=len(TRAVES_MIX) - 1)]
+        tactic = self._traves_tactics[(r_tac.unsqueeze(1) >= self._traves_edges).sum(1).clamp(max=len(TRAVES_MIX) - 1)]
         override = torch.where(prof == PROFILE_TRAVES, tactic, -1)
         self.profile[idx], self.p[idx] = prof, p_k
         return p_k, override
@@ -181,7 +182,7 @@ class SawField:
         k, opp = idx.numel(), env.opponents
         v7 = self._v7_rows(env, opp.armed[idx])
         trav = self.profile[idx] == PROFILE_TRAVES
-        mph = _mixture(k, EN_MPH_MIX)
+        mph = _mixture(k, self._mph_shares, self._mph_lo, self._mph_hi)
         mph = torch.where(trav, _U(k, *TRAVES_MPH), mph)
         cap = _U(k, *EN_YAW_CAP)
         cap = torch.where(trav, _U(k, *TRAVES_YAW_CAP), cap)

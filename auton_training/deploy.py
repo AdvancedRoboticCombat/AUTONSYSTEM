@@ -35,9 +35,9 @@ import saw_walls
 from agent import load_agent, gate_from_meta
 from config import (
     ARENA_FT, ARM_SWITCH, CTRL_DT, DEVICE, DT, ENEMY_VEL_WINDOW, N_RAYS, OUR_WEAPON_TIP_RANGE, PHYS_PER_CTRL,
-    RAY_RANGE_FT, RAY_STEP_FT, SAW_ACT_DIM, V_MAX_FT, WALL_CLAMP_IN, YAW_RATE_MAX, angle_wrap,
+    RAY_RANGE_FT, SAW_RAY_RANGE_FT, RAY_STEP_FT, SAW_ACT_DIM, SAW_OBS_DIM, V_MAX_FT, WALL_CLAMP_IN, YAW_RATE_MAX, angle_wrap,
 )
-from saw_gate import ArmGate, CAL_KEYS, G_FIRING, G_RETRACT, W_NONE, W_VERT, W_DRUM, W_HORIZ
+from saw_gate import ArmGate, CAL_KEYS, GATE_BLADE_TAU_S, G_FIRING, G_RETRACT, W_NONE, W_VERT, W_DRUM, W_HORIZ
 
 WEAPON_KINDS = {"none": W_NONE, "vert": W_VERT, "drum": W_DRUM, "horizontal": W_HORIZ}
 
@@ -116,6 +116,7 @@ class Arena:
         self.off_x, self.off_y = (ARENA_FT - self.width) / 2, (ARENA_FT - self.height) / 2
         self.lo_x, self.hi_x = self.off_x + WALL_CLAMP_IN, self.off_x + self.width - WALL_CLAMP_IN
         self.lo_y, self.hi_y = self.off_y + WALL_CLAMP_IN, self.off_y + self.height - WALL_CLAMP_IN
+        self.plain = plain
         self.wall = None if plain else saw_walls.raster()[0].flatten()
         self.ray_angles = torch.arange(N_RAYS, device=DEVICE) * (2 * math.pi / N_RAYS)
         self.ray_t = torch.arange(RAY_STEP_FT, RAY_RANGE_FT + 1e-6, RAY_STEP_FT, device=DEVICE)
@@ -133,13 +134,22 @@ class Arena:
         """A direction given as atan2(dy, dx) in the camera's arena coordinates, rad, as a simulator heading."""
         return -angle if self.y_down else angle
 
-    def rays(self, x, y, a):
-        """environment.Observer._rays: distance along each body-frame ray to
-        the wall or the first wall cell, as a share of RAY_RANGE_FT."""
+    def rays(self, x, y, a, analytical=True):
+        """Body-frame wall rays. ``analytical=True`` (saw-v11) uses exact
+        ray-AABB wall distances out to SAW_RAY_RANGE_FT matching SawEnv.
+        ``analytical=False`` keeps legacy 12 ft marched rays for pre-v11 checkpoints."""
         ang = a.unsqueeze(1) + self.ray_angles
         cx, sy = torch.cos(ang), torch.sin(ang)
         x1, y1 = x.unsqueeze(1), y.unsqueeze(1)
         tiny = 1e-6
+        if analytical:
+            if not self.plain:
+                return saw_walls.ray_distances(x1, y1, cx, sy, SAW_RAY_RANGE_FT) / SAW_RAY_RANGE_FT
+            tx = torch.where(cx >= 0, (self.off_x + self.width - x1) / cx.clamp(min=tiny),
+                             (self.off_x - x1) / cx.clamp(max=-tiny))
+            ty = torch.where(sy >= 0, (self.off_y + self.height - y1) / sy.clamp(min=tiny),
+                             (self.off_y - y1) / sy.clamp(max=-tiny))
+            return torch.minimum(tx, ty).clamp(0.0, SAW_RAY_RANGE_FT) / SAW_RAY_RANGE_FT
         tx = torch.where(cx > 0, (self.hi_x - x1) / cx.clamp(min=tiny), (self.lo_x - x1) / cx.clamp(max=-tiny))
         ty = torch.where(sy > 0, (self.hi_y - y1) / sy.clamp(min=tiny), (self.lo_y - y1) / sy.clamp(max=-tiny))
         reach = torch.minimum(tx, ty).clamp(0.0, RAY_RANGE_FT)
@@ -195,50 +205,64 @@ class HeadingEstimator:
     def reset(self, heading):
         """A new fight, with the heading the robot is believed to start at."""
         self.heading = float(angle_wrap(heading))
-        self._fix = deque(maxlen=self.window + 1)            # (x, y, fresh)
-        self._drive = deque(maxlen=self.window + 1)          # (gyro, throttle)
-        self._hdg = deque(maxlen=self.window + self.lag + 1) # heading after each update
+        hist_len = 2 * self.window + self.lag + 4
+        self._fresh = deque(maxlen=hist_len)                 # (age, x, y) on fresh fixes only
+        self._hist = deque(maxlen=hist_len)                  # (age, heading, gyro, throttle) every tick
         self._age = 0
         self.launched = False
         self.corrections = 0                                 # nudges from the track so far
-        self.relaunched = False                              # the start heading was replaced
+        self.relaunched = False                              # heading snapped from unambiguous throttle travel
 
     def update(self, x, y, fresh, gyro, dyaw, throttle, enemy_dist=None):
         """One control step. ``x, y`` our position fix (ft) and whether it is
         new this step, ``gyro`` the yaw rate now (rad/s), ``dyaw`` the yaw
-        turned through since the last call (rad; from the IMU's own
-        orientation where it gives one, else gyro x time), ``throttle`` the
-        throttle sent last step (-1..1), ``enemy_dist`` ft to their fix.
+        turned through since the last call (rad), ``throttle`` the throttle
+        sent last step (-1..1), ``enemy_dist`` ft to their fix.
         Returns the heading (rad)."""
         self.heading = float(angle_wrap(self.heading + dyaw))
-        self._fix.append((float(x), float(y), bool(fresh)))
-        self._drive.append((float(gyro), float(throttle)))
-        self._hdg.append(self.heading)
         self._age += 1
-        if len(self._fix) <= self.window or len(self._hdg) < self._hdg.maxlen:
+        self._hist.append((self._age, self.heading, float(gyro), float(throttle)))
+        if fresh:
+            self._fresh.append((self._age, float(x), float(y)))
+        if not fresh or len(self._fresh) < 2:
             return self.heading
-        (x0, y0, f0), (x1, y1, f1) = self._fix[0], self._fix[-1]
+        # Pick an earlier fresh fix at least `window` ticks ago (handles cameras slower than 33 Hz)
+        age1, x1, y1 = self._fresh[-1]
+        pair = None
+        for age0, x0, y0 in reversed(self._fresh):
+            span = age1 - age0
+            if span >= self.window:
+                if span <= 2 * self.window:
+                    pair = (age0, x0, y0)
+                break
+        if pair is None:
+            return self.heading
+        age0, x0, y0 = pair
         dx, dy = x1 - x0, y1 - y0
-        if (not (f0 and f1) or max(abs(d[0]) for d in self._drive) > self.max_gyro
-                or math.hypot(dx, dy) < self.min_travel):
+        if math.hypot(dx, dy) < self.min_travel:
+            return self.heading
+        # Gather gyro/throttle/heading over the lagged motion window [age0 - lag, age1 - lag]
+        lo_age, hi_age = age0 - self.lag, age1 - self.lag
+        span_hist = [h for h in self._hist if lo_age <= h[0] <= hi_age]
+        if len(span_hist) < 2 or max(abs(h[2]) for h in span_hist) > self.max_gyro:
             return self.heading
         course = math.atan2(dy, dx)
-        # The fixes span the window that ended ``lag`` steps ago. On an arc the chord points the
-        # way the robot faced at the window's middle, so that is the heading to compare with.
-        then = self._hdg[len(self._hdg) - 1 - self.lag - self.window // 2]
+        then = span_hist[len(span_hist) // 2][1]
         fwd = float(angle_wrap(course - then))               # if the nose led
         back = float(angle_wrap(course + math.pi - then))    # if the tail did
         near = fwd if abs(fwd) <= abs(back) else back
-        if not self.launched and self._age <= self.launch_steps:
-            thr = [d[1] for d in self._drive]
-            pulling = all(t > self.min_throttle for t in thr) or all(t < -self.min_throttle for t in thr)
-            if pulling and (enemy_dist is None or enemy_dist > self.launch_clear):
-                self.launched = True
-                by_throttle = fwd if thr[0] > 0 else back
-                if abs(by_throttle) > self.max_step:
-                    self._shift(by_throttle)
-                    self.relaunched = True
-                    return self.heading
+        # Unambiguous straight drive away from opponent: recovers from wrong start heading OR
+        # mid-fight gyro-saturation / IMU reset flipovers (> max_step error)
+        thr = [h[3] for h in span_hist]
+        pulling = all(t > self.min_throttle for t in thr) or all(t < -self.min_throttle for t in thr)
+        clear = enemy_dist is None or enemy_dist > self.launch_clear
+        if pulling and clear and max(abs(h[2]) for h in span_hist) <= min(self.max_gyro, 1.5):
+            self.launched = True
+            by_throttle = fwd if thr[0] > 0 else back
+            if abs(by_throttle) > self.max_step:
+                self._shift(by_throttle)
+                self.relaunched = True
+                return self.heading
         if abs(near) <= self.max_step:
             self._shift(self.gain * near)
             self.corrections += 1
@@ -246,7 +270,8 @@ class HeadingEstimator:
 
     def _shift(self, d):
         self.heading = float(angle_wrap(self.heading + d))
-        self._hdg = deque((float(angle_wrap(h + d)) for h in self._hdg), maxlen=self._hdg.maxlen)
+        self._hist = deque(((age, float(angle_wrap(h + d)), g, t) for age, h, g, t in self._hist),
+                           maxlen=self._hist.maxlen)
 
 
 # ─── The pilot ────────────────────────────────────────────────────────────
@@ -283,8 +308,9 @@ class Command:
 
 class SawPilot:
     """A saw checkpoint with everything the simulator wraps round it: the
-    44-column observation, the arm gate, the fight clock and the tread mixer.
-    One robot. ``step`` is called once per CTRL_DT."""
+    observation (48 columns in saw-v11, 44 for legacy checkpoints), the arm
+    gate, the fight clock and the tread mixer. One robot. ``step`` is called
+    once per CTRL_DT."""
 
     def __init__(self, checkpoint, cfg=None, arena=None):
         self.agent, self.meta = load_agent(str(checkpoint), DEVICE)
@@ -337,7 +363,11 @@ class SawPilot:
         self.prev_action[:, 0:2] = 0.0
         self.thr_sent = torch.zeros_like(self.thr_sent)
         self.gate.force_retract(torch.ones(1, dtype=torch.bool, device=DEVICE))
-        self.gate.blade_est = torch.zeros_like(self.gate.blade_est)
+        # Decay blade estimate conservatively on brief pauses instead of zeroing after a 1 s vision flicker
+        if paused_s > 3.0:
+            self.gate.blade_est = torch.zeros_like(self.gate.blade_est)
+        else:
+            self.gate.blade_est = self.gate.blade_est * math.exp(-max(0.0, paused_s) / GATE_BLADE_TAU_S)
         self.gate_run = 0
 
     @property
@@ -373,6 +403,11 @@ class SawPilot:
         fwd, left = (dx * cos_a + dy * sin_a) / dist, (-dx * sin_a + dy * cos_a) / dist
         half = ARENA_FT / 2
         prev = self.prev_action
+        v11 = self.agent.obs_dim >= SAW_OBS_DIM
+        has_arm = arm_read > -0.5
+        has_blade = blade_read > -0.5
+        arm_col = torch.where(has_arm, arm_read, 0.0) if v11 else arm_read
+        blade_col = torch.where(has_blade, blade_read, 0.0) if v11 else blade_read
         base = torch.cat([torch.stack([
             (x - half) / half, (y - half) / half,
             sin_a, cos_a,
@@ -385,16 +420,17 @@ class SawPilot:
             (( evx_w * cos_a + evy_w * sin_a) / V_MAX_FT).clamp(-1.5, 1.5),
             ((-evx_w * sin_a + evy_w * cos_a) / V_MAX_FT).clamp(-1.5, 1.5),
             (ex - half) / half, (ey - half) / half,
-        ], dim=1), self.arena.rays(x, y, a),
+        ], dim=1), self.arena.rays(x, y, a, analytical=v11),
             # SawEnv._weapon_obs
-            torch.stack([prev[:, 2], prev[:, 3], arm_read, blade_read,
+            torch.stack([prev[:, 2], prev[:, 3], arm_col, blade_col,
                          torch.full_like(x, cfg.half_len - 2.0), torch.full_like(x, cfg.half_wid - 2.0)], dim=1),
         ], dim=1)
 
         if not first:
-            self.gate.advance(CTRL_DT, base, self.blade_sent, self.thr_sent, self.gated)
+            self.gate.advance(CTRL_DT, base, self.blade_sent, self.thr_sent, self.gated, has_arm=has_arm)
         hdg = torch.zeros(1, 6, device=DEVICE)               # the camera gives no opponent heading
-        open_ = self.gate.open(base, self.card, hdg, rule=self.gate_rule)
+        ready = self.gate.ready(base[:, 27], has_blade=has_blade)
+        open_, gap = self.gate.open_with_gap(base, self.card, None, rule=self.gate_rule, has_blade=has_blade)
         if first:
             self.gate_run = 0
             open_ = open_ & (self.gate_persist <= 1)
@@ -408,6 +444,10 @@ class SawPilot:
                              left_steps * DT / 180.0, open_.float(),
                              (kind == W_VERT).float(), (kind == W_DRUM).float(), (kind == W_HORIZ).float(),
                              self.card["len"] - 2.0, self.card["wid"] - 2.0], dim=1)
+        if v11:
+            tail = torch.stack([has_arm.float(), has_blade.float(),
+                                torch.exp(-gap / 2.0), ready.float()], dim=1)
+            return torch.cat([base, extra, hdg, tail], dim=1)
         return torch.cat([base, extra, hdg], dim=1)
 
     @torch.no_grad()

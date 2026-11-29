@@ -128,9 +128,10 @@ ENEMY_VEL_WINDOW   = 3              # control steps the enemy-velocity estimate 
 
 # Obstacle rays: distance to the nearest wall or hazard along 8 body-frame
 # directions, so the policy does not have to memorise the arena.
-N_RAYS       = 8
-RAY_RANGE_FT = 12.0
-RAY_STEP_FT  = 0.75
+N_RAYS           = 8
+RAY_RANGE_FT     = 12.0   # classic rules (marched against hazards.npy)
+SAW_RAY_RANGE_FT = 24.0   # saw rules (analytical ray-AABB against saw_walls; sees every wall from mid-arena)
+RAY_STEP_FT      = 0.75
 
 # ─── Fight geometry (weapon rules) ────────────────────────────────────────
 OUR_WEAPON_REACH     = 0.5    # tip protrudes this far beyond the body edge
@@ -160,7 +161,7 @@ R_ACTION_RATE    = 0.0002 # x |change in action|^2 per control step, keeps comma
 # changing which policy is best, so it cannot be farmed.
 K_FLANK     = 0.30     # combat: in front of their weapon is bad, on their side with our weapon aimed is good
 FLANK_FAR   = 18.0     # ft, shaping fades in below this range
-FLANK_NEAR  = 6.0      # ft, and is at full strength below this
+FLANK_NEAR  = 2.75     # ft, full strength at hammer strike reach (was 6.0, which plateaued before strike range)
 K_APPROACH  = 0.50     # drills: close in on the target with the weapon pointed at it
 
 # ─── Policy network ───────────────────────────────────────────────────────
@@ -182,9 +183,9 @@ DEFAULT_NAME = {"classic": "ZACAI", "saw": "SAW"}
 # None of this has been measured on the robot yet (docs/assumptions.md). The
 # DR_* ranges are redrawn every episode; replace them with measurements as
 # they come in.
-SAW_OBS_DIM = OBS_DIM + 20    # + previous arm and blade commands, arm position, blade speed, own half length and width (30),
-                              # then swings left, time left, gate open, the opponent card (kind, size) and the opponent
-                              # axis and nose readings (44). The layout is in saw_env.SawEnv._observe.
+SAW_OBS_DIM = OBS_DIM + 24    # + previous arm/blade cmds, arm/blade readings (0 when absent), own half length/width (30),
+                              # swings left, time left, gate open, opponent card (38), opponent axis/nose readings (44),
+                              # has_arm, has_blade, continuous landing-gap proximity, gate_ready (48). See SawEnv._observe.
 SAW_ACT_DIM = 4               # throttle, turn, arm (fire / park), blade speed
 
 # Our robot's plant and sensors under the saw rules. Wider than the classic
@@ -444,7 +445,10 @@ HDG_SENSE_DROP_P    = 0.10                 # share of camera frames in which the
 CAMERA_PERIOD_STEPS = (2, 8)               # physics steps between camera frames, drawn per fight (12.5 to 50 Hz).
                                            # The fix is held, noise and all, until the next frame.
 SAW_OBS_RING        = 32                   # saw observer history, physics steps: lag 14 + jitter 1 + frame age 7, and room
-PRIV_DIM            = 40                   # true-state features the training-only critic sees (saw_env.SawEnv.privileged)
+PRIV_DIM            = 70                   # true-state + plant/sensor DR features for the decoupled critic (SawEnv.privileged)
+AUX_CONT_DIM        = 14                   # continuous supervised targets for actor RNN auxiliary heads (SawEnv.aux_targets)
+AUX_BIN_DIM         = 2                    # binary supervised targets (opponent weapon dead, own stun)
+AUX_DIM             = AUX_CONT_DIM + AUX_BIN_DIM
 
 
 def angle_wrap(a):

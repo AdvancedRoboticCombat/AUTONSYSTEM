@@ -21,6 +21,13 @@ BULGE_X0 = (24.5, 13.5, 2.5)       # middle of the x = 0 wall
 BULGE_X1 = (24.5, 13.5, 3.0)       # middle of the x = 48 wall
 BULGE_Y0 = (27.0, 15.0, 2.0)       # middle of the y = 0 wall, on top of the band
 
+# The three wall bulges as axis-aligned boxes (x0, x1, y0, y1) for analytical ray casting.
+BULGE_BOXES = (
+    (0.0, BULGE_X0[2], BULGE_X0[0] - BULGE_X0[1], BULGE_X0[0] + BULGE_X0[1]),
+    (ARENA_FT - BULGE_X1[2], float(ARENA_FT), BULGE_X1[0] - BULGE_X1[1], BULGE_X1[0] + BULGE_X1[1]),
+    (BULGE_Y0[0] - BULGE_Y0[1], BULGE_Y0[0] + BULGE_Y0[1], BAND_FT, BAND_FT + BULGE_Y0[2]),
+)
+
 
 def _bump(s, spec):
     """A rectangular block: the full depth within the half width of its centre, nothing outside."""
@@ -36,6 +43,29 @@ def inset_y0(x): return BAND_FT + _bump(x, BULGE_Y0)
 def penetration(px, py):
     """How far points are inside each wall (x0, x1, y0, y1), ft; negative is clear floor."""
     return (inset_x0(py) - px, px - (ARENA_FT - inset_x1(py)), inset_y0(px) - py, py - ARENA_FT)
+
+
+def ray_distances(x, y, cx, sy, max_range):
+    """Exact distance (ft, clamped to [0, max_range]) from ray origins ``x, y`` (n, 1)
+    along unit directions ``cx, sy`` (n, m) to the BattleBox outer walls and three
+    wall bulges. Pure (n, m) slab math: no 3D ray-marching grid."""
+    tiny = 1e-6
+    safe_cx = torch.where(cx >= 0, cx.clamp(min=tiny), cx.clamp(max=-tiny))
+    safe_sy = torch.where(sy >= 0, sy.clamp(min=tiny), sy.clamp(max=-tiny))
+    inv_x, inv_y = 1.0 / safe_cx, 1.0 / safe_sy
+    # Outer arena walls: x in [0, ARENA_FT], y in [BAND_FT, ARENA_FT]
+    tx = torch.where(cx >= 0, (ARENA_FT - x) * inv_x, (0.0 - x) * inv_x)
+    ty = torch.where(sy >= 0, (ARENA_FT - y) * inv_y, (BAND_FT - y) * inv_y)
+    reach = torch.minimum(tx, ty).clamp(0.0, max_range)
+    # Analytical ray-AABB slab intersection against each wall bulge
+    for x0, x1, y0, y1 in BULGE_BOXES:
+        t1x, t2x = (x0 - x) * inv_x, (x1 - x) * inv_x
+        t1y, t2y = (y0 - y) * inv_y, (y1 - y) * inv_y
+        t_enter = torch.maximum(torch.minimum(t1x, t2x), torch.minimum(t1y, t2y))
+        t_exit = torch.minimum(torch.maximum(t1x, t2x), torch.maximum(t1y, t2y))
+        hit = t_exit >= t_enter.clamp(min=0.0)
+        reach = torch.where(hit, torch.minimum(reach, t_enter.clamp(min=0.0)), reach)
+    return reach
 
 
 def raster():
