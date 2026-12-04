@@ -9,6 +9,7 @@ import logging.handlers
 import os
 import signal
 import threading
+import time
 from typing import List, Optional, Tuple
 
 import vision
@@ -100,7 +101,7 @@ class Dashboard:
         cfg = self.config
         self._check_host()
         if cfg.record_dir:
-            self.recorder = FrameRecorder(cfg.record_dir, cfg.record_scale)
+            self.recorder = FrameRecorder(cfg.record_dir, cfg.record_scale, info=self._camera_info())
         try:
             # The page first, so it shows "Link up" while the model loads
             self.server.start()
@@ -156,6 +157,25 @@ class Dashboard:
         thread = threading.Thread(target=loop_function, args=(self,), name=name, daemon=True)
         thread.start()
         self._threads.append(thread)
+
+    def _camera_info(self) -> dict:
+        """What the camera and the detector were set to, for the recording's camera.json: two
+        recordings made with different settings can then be told apart and compared."""
+        cfg = self.config
+        fight = cfg.start_with_fight_video
+        return dict(
+            started=time.time(),
+            source=cfg.fight_video_path if fight else cfg.video_source,
+            fight_video=fight,
+            capture_fps=cfg.capture_fps,
+            vision_fps=cfg.vision_fps,
+            vision=cfg.vision,
+            model=cfg.fight_model_path if fight else cfg.vision_model_path,
+            imgsz=cfg.fight_model_imgsz if fight else cfg.yolo_imgsz,
+            mode=cfg.vision_mode,
+            homography_points=len(cfg.default_clicked_points) if self.homography.matrix is not None else 0,
+            record_scale=cfg.record_scale,
+        )
 
     def _load_detector(self):
         cfg = self.config

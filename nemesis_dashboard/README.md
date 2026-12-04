@@ -41,6 +41,26 @@ grabbed frame to `DIR/video.mp4` and, per saved frame, a row `frame, t` in
 `DIR/frames.csv` (`t` = `time.time()` at the grab). Frames the encoder cannot keep
 up with are dropped and counted in the terminal; `--record-scale 0.5` halves the size.
 
+It also writes two files for the robot checks (`SIM2REAL/robot_report.py` reads both):
+
+- `DIR/vision.csv`, one row per frame the vision loop processed. Columns: `t_grab`
+  and `t_out` (Unix seconds: when the frame was read from the camera, and when its
+  positions had gone to ROS), `seq` (the frame's number from the capture loop, so a
+  gap is a frame the detector never saw), `n_det` (detections in the frame). Then,
+  for Nemesis (`nem_`) and for the opponent (`opp_`): `px`, `py` (pixels), `x`, `y`
+  (arena feet: the position published to ROS; empty without a homography), `seen`
+  (1 = detected in this frame, 0 = the tracker coasted) and `conf` (detector
+  confidence). An empty cell means there is no value: no homography, no detection.
+- `DIR/camera.json`, the settings the recording was made with: `started` (Unix
+  seconds), `source`, `fight_video`, `capture_fps`, `vision_fps`, `vision`, `model`,
+  `imgsz`, `mode`, `homography_points` (0 without a homography) and `record_scale`.
+  It also has `frame_size` (the camera frame, width and height) and `record_size`
+  (the size of `video.mp4`), which are added when the first frame arrives.
+
+`scripts/dashboard.sh` also records the camera by itself, to
+`nemesis_dashboard/saved_camera_recordings/auto/<date_time>/`, unless `--no-record`
+is given. Those folders get the same two files.
+
 Other `main.py` options: `--stream-width PX` (default 1280; frames are shrunk to
 this before they go to the page, 0 = full size), `--port`, `--no-ros` (positions
 to the page only), and `--vision none` (no detector). The page is only reachable

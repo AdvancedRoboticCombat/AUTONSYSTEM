@@ -9,9 +9,11 @@
 #                                video credits, OVERRIDE, refused connections
 #   scripts/test.sh pipeline     fake camera -> Kalman -> policy -> /control/channels,
 #                                manual override, and vision-loss stop
+#   scripts/test.sh robot        the robot checks' report (robot_report.py) and the PPM bench
+#                                decoder (ppm_bench.py) on made-up runs with known numbers
 source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
 set +e
-steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend dashboard pipeline)
+steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend dashboard pipeline robot)
 failed=()
 
 run() {   # run <name> <command...>
@@ -60,8 +62,11 @@ for step in "${steps[@]}"; do
             else
                 echo; echo "=== autonomy pipeline"; echo "--- FAILED: not built (run scripts/build.sh)"; failed+=("autonomy pipeline")
             fi ;;
+        robot)
+            run "robot checks report (self-test)" python SIM2REAL/robot_report.py --selftest
+            run "PPM bench decoder (self-test)" python SIM2REAL/ppm_bench.py --selftest ;;
         *)
-            die "Unknown step: $step (env, deps, frontend, dashboard, pipeline)" ;;
+            die "Unknown step: $step (env, deps, frontend, dashboard, pipeline, robot)" ;;
     esac
 done
 
