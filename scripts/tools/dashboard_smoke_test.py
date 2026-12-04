@@ -14,7 +14,10 @@ model, GPU or ROS needed) and checks over HTTP and the WebSocket:
   8. more than 10 actions a second from one page are dropped,
   9. an oversized message closes only that connection,
  10. a ninth page is refused,
- 11. Ctrl-C stops the backend cleanly.
+ 11. Ctrl-C stops the backend cleanly,
+ 12. a local script with no Origin (SIM2REAL's test pilot) can press OVERRIDE,
+ 13. --record writes the video's frame times, vision.csv (one row per processed
+     frame) and camera.json (the settings and the frame size).
 
 Run through scripts/test.sh, or with any Python that has aiohttp, numpy and cv2.
 """
@@ -154,6 +157,14 @@ async def run_checks(base, origin):
             await asyncio.sleep(0.3)
             check("override -> autonomous", await first_state(session, ws_url, origin) is False)
 
+            # 12. A local script (no Origin header), as SIM2REAL/test_pilot.py presses it
+            async with session.ws_connect(ws_url) as script:
+                await script.send_json({"type": "override", "manual": True})
+                msg = await receive_until(script, lambda m: is_text("state")(m) and json.loads(m.data)["data"]["override"], 3)
+                check("a local script can press OVERRIDE", msg is not None)
+            await ws.send_json({"type": "override", "manual": False})
+            await asyncio.sleep(0.3)
+
             # 7. Garbage
             await asyncio.sleep(1.1)  # a fresh one-second action budget
             for bad in ("not json", "[1, 2]", json.dumps({"type": "nope"}),
@@ -201,6 +212,24 @@ async def run_checks(base, origin):
                 await other.close()
 
 
+def check_recording(folder):
+    """13. What --record wrote: frame times, vision.csv and camera.json."""
+    def rows(name):
+        path = folder / name
+        return [line.split(",") for line in path.read_text().splitlines()[1:]] if path.exists() else []
+    frames, vision = rows("frames.csv"), rows("vision.csv")
+    check("recording: frames.csv has the frame times", len(frames) > 30, f"{len(frames)} rows")
+    seq = [int(r[2]) for r in vision]
+    lat = [float(r[1]) - float(r[0]) for r in vision]
+    check("recording: vision.csv has a row per processed frame", len(vision) > 30 and seq == sorted(seq)
+          and len(set(seq)) == len(seq), f"{len(vision)} rows")
+    check("recording: vision.csv grab-to-output times are sane", lat and 0.0 <= min(lat) and max(lat) < 1.0,
+          f"{min(lat) * 1000:.1f} to {max(lat) * 1000:.1f} ms" if lat else "no rows")
+    info = json.loads((folder / "camera.json").read_text()) if (folder / "camera.json").exists() else {}
+    check("recording: camera.json has the settings and the frame size",
+          info.get("fight_video") is True and info.get("frame_size") == [320, 240], str(info)[:100])
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -211,9 +240,10 @@ def main():
         env = {**os.environ, "NEMESIS_LOG_DIR": str(log_dir)}
         env.pop("NEMESIS_START_MANUAL", None)
         output = open(tmp / "backend.out", "w")
+        record = tmp / "rec"
         backend = subprocess.Popen(
             [sys.executable, "main.py", "--no-ros", "--vision", "none", "--fight-video", str(video),
-             "--port", str(port)],
+             "--port", str(port), "--record", str(record)],
             cwd=DASHBOARD, env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
         )
         base = f"http://127.0.0.1:{port}"
@@ -244,6 +274,7 @@ def main():
             check("Ctrl-C stops the backend cleanly", code == 0, f"exit code {code}")
             log = (log_dir / "dashboard.log").read_text() if (log_dir / "dashboard.log").exists() else ""
             check("OVERRIDE changes are logged", "OVERRIDE -> MANUAL" in log and "OVERRIDE -> AUTONOMOUS" in log)
+            check_recording(record)
             if not all(results):
                 print("\n--- backend output ---")
                 print((tmp / "backend.out").read_text()[-4000:])

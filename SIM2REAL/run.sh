@@ -10,7 +10,10 @@
 #   SIM2REAL/run.sh --policy               the real robot flown by the policy against a phantom opponent
 #
 #   --name N             what the session is (folder name and meta.json). Default: dry, policy or robot
-#   --maneuvers LIST     a session (standard, quick) or maneuver names separated by commas
+#   --maneuvers LIST     a session (checks, speed, standard, quick) or maneuver names separated by commas.
+#                        Run "checks" first: it measures the command lag (robot_report.py reads the run)
+#   --cmd-lag S          how late the robot answers a command (default: cmd_lag_s in settings.yaml, or
+#                        0.2 with --dry; give the fake robot's --act-lag plus 0.1 if you change that)
 #   --no-imu             no IMU: the pilot takes its heading from --heading and the direction of travel
 #   --heading DEG        the way the robot faces when the pilot first gets it (default: settings.yaml)
 #   --settings FILE      a YAML whose lines replace those of SIM2REAL/settings.yaml
@@ -22,7 +25,7 @@
 # Ctrl-C stops everything this script started, and nothing else.
 source "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/_common.sh"
 
-DRY=0 POLICY=0 IMU=1 NAME="" MANEUVERS=standard HEADING="" SETTINGS="" SECONDS_TO_FLY=30
+DRY=0 POLICY=0 IMU=1 NAME="" MANEUVERS=standard HEADING="" SETTINGS="" SECONDS_TO_FLY=30 CMD_LAG=""
 PHANTOM_ARGS="--at 34 27" FAKE_ARGS="" SKIP_SETUP=0
 PARAMS="$ROOT/nemesis_policy_engine/config/saw_policy.yaml"
 while [[ $# -gt 0 ]]; do
@@ -31,15 +34,15 @@ while [[ $# -gt 0 ]]; do
         --policy)     POLICY=1 ;;
         --no-imu)     IMU=0 ;;
         --skip-setup) SKIP_SETUP=1 ;;
-        --name|--maneuvers|--heading|--settings|--seconds|--phantom|--fake)
+        --name|--maneuvers|--heading|--settings|--seconds|--phantom|--fake|--cmd-lag)
             [[ $# -ge 2 ]] || die "$1 needs a value"
             case $1 in
-                --name) NAME=$2 ;; --maneuvers) MANEUVERS=$2 ;; --heading) HEADING=$2 ;;
+                --name) NAME=$2 ;; --maneuvers) MANEUVERS=$2 ;; --heading) HEADING=$2 ;; --cmd-lag) CMD_LAG=$2 ;;
                 --settings) SETTINGS=$(realpath -- "$2") ;; --seconds) SECONDS_TO_FLY=$2 ;;
                 --phantom) PHANTOM_ARGS=$2 ;; --fake) FAKE_ARGS=$2 ;;
             esac
             shift ;;
-        -h|--help)    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)    sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)            die "Unknown option: $1 (see --help)" ;;
     esac
     shift
@@ -58,6 +61,11 @@ FAKE=(python SIM2REAL/fake_robot.py)
 [[ $POLICY == 0 ]] && FAKE+=(--driver)        # the stand-in driver makes room when the pilot asks for it
 [[ -n $SETTINGS ]] && { PILOT+=(--settings "$SETTINGS"); FAKE+=(--settings "$SETTINGS"); }
 [[ -n $HEADING ]] && PILOT+=(--heading "$HEADING")
+# The fake robot answers a command within about 0.1 s and is pressed OVERRIDE on a topic; the real
+# robot's lag comes from settings.yaml (cmd_lag_s) and OVERRIDE is pressed through the dashboard.
+[[ $DRY == 1 && -z $CMD_LAG ]] && CMD_LAG=0.2
+[[ -n $CMD_LAG ]] && PILOT+=(--cmd-lag "$CMD_LAG")
+if [[ $DRY == 1 ]]; then PILOT+=(--override-via topic); else PILOT+=(--override-via dashboard); fi
 [[ $IMU == 0 ]] && { PILOT+=(--no-imu); FAKE+=(--no-imu); }
 [[ $POLICY == 1 ]] && RECORDER+=(--policy-params "$PARAMS" --note "phantom opponent $PHANTOM_ARGS")
 # shellcheck disable=SC2206   # the two ARGS strings are meant to be split into words

@@ -19,12 +19,21 @@ keep_out: []
 # are 2 ft from its centre, and a robot at speed needs room to stop after an abort.
 margin_ft: 5.0
 # A running maneuver is aborted when the robot is inside that margin, or would be within
-# stop_s at the speed it is nearing the limit (from the camera track). This is the time the
-# robot needs to react and slow down. Keep it under the 0.5 s the pre-check allows (COAST_S).
+# stop_s + cmd_lag_s at the speed it is nearing the limit (from the camera track). stop_s is the
+# time the robot needs to slow down once it has the stop. Keep it under the 0.5 s the pre-check
+# allows (COAST_S).
 stop_s: 0.4
+# How late the robot answers a command, s: from a message on /control/channels to the treads moving.
+# A stop the pilot sends arrives this late too, so every maneuver's room and the abort look-ahead
+# above grow by it. NOT MEASURED YET: 1.2 is what the code says (the PPM output queues about 1.1 s,
+# docs/state_machine.md bug 1). The "checks" session measures it (robot_report.md, "command ->
+# treads"); set this to the report's suggested cmd_lag_s (that plus 0.1). At 1.2 a full-throttle
+# step does not fit a 48 ft floor.
+cmd_lag_s: 1.2
 
 # ── Sensors ───────────────────────────────────────────────────────────────
 stale_s: 0.5                 # stop when our position, the IMU or the override switch is older than this
+dashboard_ws: ws://127.0.0.1:8080/ws   # where the override_stop check presses OVERRIDE (only ever on)
 initial_heading_deg: 0.0     # the way the robot faces when the pilot first gets it, counter-clockwise
                              # from +x (test_pilot.py --heading overrides it)
 yaw_source: orientation      # as in saw_policy.yaml: "orientation" (the IMU's fused yaw) or "gyro"

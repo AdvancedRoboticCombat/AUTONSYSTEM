@@ -1,7 +1,9 @@
-"""Recording (--record DIR): the grabbed frames to an mp4, their times to a csv."""
+"""Recording (--record DIR): the grabbed frames to an mp4, their times to a csv,
+and what the vision loop made of each frame it processed (vision.csv, camera.json)."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import queue
@@ -24,22 +26,41 @@ log = logging.getLogger("nemesis.recorder")
 RECORD_ENCODER = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-bf", "0"]
 RECORD_QUEUE_FRAMES = 64  # grabbed frames that may wait for the encoder (8 MB each); beyond that they are dropped
 
+# DIR/vision.csv, one row per frame the vision loop processed (SIM2REAL/robot_report.py reads it):
+#   t_grab, t_out   Unix s: the frame was read from the camera / its positions had gone to ROS
+#   seq             the frame's number from the capture loop (a gap = frames the detector never saw)
+#   n_det           detections in the frame
+#   nem_*, opp_*    px, py: pixel; x, y: arena ft (empty without a homography); seen: 1 = detected in
+#                   this frame, 0 = the tracker coasted; conf: detector confidence. All empty when none.
+VISION_COLUMNS = ["t_grab", "t_out", "seq", "n_det",
+                  "nem_px", "nem_py", "nem_x", "nem_y", "nem_seen", "nem_conf",
+                  "opp_px", "opp_py", "opp_x", "opp_y", "opp_seen", "opp_conf"]
+
 
 class FrameRecorder:
     """Saves the grabbed frames to DIR/video.mp4 and, for each frame in that
     file, the Unix time it was grabbed to DIR/frames.csv (columns frame, t).
+    Also DIR/vision.csv (VISION_COLUMNS, written by the vision thread through
+    add_vision) and DIR/camera.json (``info``: the camera and detector settings,
+    plus the frame size once the first frame is in).
 
     The frames wait in a bounded queue for a writer thread that pipes them to
     ffmpeg. When the encoder cannot keep up the queue fills and new frames are
     dropped (no row for them) rather than slowing the capture down."""
 
-    def __init__(self, folder: str, scale: float = 1.0):
+    def __init__(self, folder: str, scale: float = 1.0, info: dict | None = None):
         self.video_path = os.path.join(folder, "video.mp4")
         self.csv_path = os.path.join(folder, "frames.csv")
         if os.path.exists(self.video_path):
             raise SystemExit(f"{self.video_path} already exists: give --record another folder.")
         os.makedirs(folder, exist_ok=True)
         self.scale = scale
+        self.info_path = os.path.join(folder, "camera.json")
+        self.info = dict(info or {})
+        self._write_info()
+        # Line-buffered, like frames.csv: complete up to the last frame after a crash
+        self._vision = open(os.path.join(folder, "vision.csv"), "w", buffering=1)
+        self._vision.write(",".join(VISION_COLUMNS) + "\n")
         self.dropped = 0
         self._last_drop_print = 0.0
         self._queue = queue.Queue(maxsize=RECORD_QUEUE_FRAMES)
@@ -57,10 +78,30 @@ class FrameRecorder:
                 self._last_drop_print = t
                 log.warning(f"⚠️ Recording cannot keep up: {self.dropped} frames dropped so far")
 
+    def add_vision(self, t_grab: float, t_out: float, seq: int, n_det: int, nem: dict | None, opp: dict | None):
+        """One processed frame (vision thread only). nem, opp: None, or px, py, x, y (None
+        without a homography), seen (bool), conf (None when coasting)."""
+        def robot(r):
+            if r is None:
+                return ",,,,,"
+            num = lambda v, f: "" if v is None else format(v, f)
+            return ",".join([num(r["px"], ".1f"), num(r["py"], ".1f"), num(r["x"], ".3f"), num(r["y"], ".3f"),
+                             "1" if r["seen"] else "0", num(r["conf"], ".3f")])
+        if not self._vision.closed:
+            self._vision.write(f"{t_grab:.6f},{t_out:.6f},{seq},{n_det},{robot(nem)},{robot(opp)}\n")
+
     def close(self):
-        """Encode what is still queued and finish both files."""
+        """Encode what is still queued and finish the files. Call after the vision thread has stopped."""
+        self._vision.close()
         self._queue.put(None)
         self._thread.join()
+
+    def _write_info(self):
+        tmp = self.info_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.info, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, self.info_path)
 
     def _writer_thread_fn(self):
         ffmpeg = None
@@ -83,6 +124,8 @@ class FrameRecorder:
                             stdin=subprocess.PIPE, start_new_session=True,
                         )
                         log.info(f"⏺ Recording {size[0]}x{size[1]} to {self.video_path}")
+                        self.info.update(frame_size=[w, h], record_size=list(size))
+                        self._write_info()
                     if (frame.shape[1], frame.shape[0]) != size:
                         frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
                     ffmpeg.stdin.write(frame)

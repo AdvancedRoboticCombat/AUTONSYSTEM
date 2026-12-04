@@ -142,7 +142,12 @@ verified.
    `nemesis_control/src/sim2real.py:40,102-111`. The generator tops the queue up to 50
    frames of 22.5 ms; a new stick value is appended behind them. The policy is configured
    for 0.07 s of command delay. If manual driving through the PC has never felt a second
-   late, measure this first; from the code the queue cannot be shorter.
+   late, measure this first; from the code the queue cannot be shorter. The robot checks
+   measure it on the real robot: `SIM2REAL/run.sh --maneuvers checks`, then `robot_report.py`
+   on the run folder, reading "command -> treads" (see `SIM2REAL/README.md`, "Robot checks").
+   About 1.1 s or more there confirms this bug; a dry run has no PPM output and cannot show it.
+   Without the robot: `SIM2REAL/ppm_bench.py --bench` times the PPM output alone (trainer cable
+   unplugged), and also shows bugs 4 and 5.
 2. **The opponent position never expires** (confirmed). `saw_policy.py:167-171,230`.
    `_opp_t` is stored and never read. Once the opponent has been seen, the policy keeps
    attacking its last position for as long as Nemesis itself is seen.

@@ -38,7 +38,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "--record",
         metavar="DIR",
-        help="Save every grabbed frame to DIR/video.mp4 and its grab time (Unix seconds) to DIR/frames.csv.",
+        help="Save every grabbed frame to DIR/video.mp4 and its grab time (Unix seconds) to DIR/frames.csv; "
+        "also DIR/vision.csv (one row per frame the detector processed) and DIR/camera.json (the settings).",
     )
     parser.add_argument(
         "--record-scale",

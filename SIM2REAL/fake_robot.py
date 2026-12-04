@@ -12,11 +12,14 @@ In
     /control/channels   [left, right, blade, arm]; the treads reach the drive model after --act-lag,
                         and go to zero after 0.5 s of silence, as the PPM output does
     /sim2real/events    the test pilot's events (only for the stand-in driver)
+    /sim2real/override_press   the pilot pressing OVERRIDE (override_stop check): the switch goes to
+                        the driver for --override-hold s, with the sticks centred, then comes back
 Out
     /nemesis/centroid   where the robot was --obs-lag ago, plus noise, at --camera-hz, stamped when sent
     /nemesis/imu        yaw (from the IMU's own zero, not the arena's), yaw rate and acceleration
-    /nemesis/override   false at 20 Hz; true while a scripted override or the stand-in driver has the robot
-    /control/channels   the stand-in driver's sticks while it has the robot (as channel_mux would send them)
+    /nemesis/override   false at 20 Hz; true while a scripted override, a press or the stand-in driver has the robot
+    /control/channels   the stand-in driver's sticks while it has the robot, and centred sticks after a press
+                        (as channel_mux would send them)
     /sim2real/truth     every number used here (latched); the recorder puts it in meta.json as "truth"
 
 The motion is plant.Plant, the training simulator's own drive model, run in
@@ -148,6 +151,8 @@ class FakeRobot(Node):
         self.create_subscription(Float32MultiArray, "/control/channels", self._on_command, 50)
         if self.driver:
             self.create_subscription(String, "/sim2real/events", self._on_event, 50)
+        self.pressed_until = 0.0                         # time.monotonic() until which a press holds the switch
+        self.create_subscription(Bool, "/sim2real/override_press", self._on_press, 10)
         self.create_timer(DT, self._physics)
         self.create_timer(1.0 / truth["camera_hz"], self._camera)
         if truth["imu"]:
@@ -232,9 +237,18 @@ class FakeRobot(Node):
                 print(f"[fake driver] taking the robot to ({x:.1f}, {y:.1f}) facing {math.degrees(heading):+.0f} deg "
                       f"for {e.get('maneuver', '')}", flush=True)
 
+    def _on_press(self, msg):
+        if msg.data:
+            self.pressed_until = time.monotonic() + self.truth["override_hold"]
+            print(f"[fake driver] OVERRIDE pressed: holding the robot for {self.truth['override_hold']:g} s, "
+                  "sticks centred", flush=True)
+
+    def _pressed(self):
+        return time.monotonic() < self.pressed_until
+
     def _override(self):
         driving = self.driver is not None and self.driver.phase is not None
-        self.override_pub.publish(Bool(data=driving or self._fault("override")))
+        self.override_pub.publish(Bool(data=driving or self._pressed() or self._fault("override")))
 
     def _hands(self):
         """The driver's sticks, sent while the driver has the robot (channel_mux does this on the robot)."""
@@ -244,6 +258,8 @@ class FakeRobot(Node):
             if sticks is None:
                 print("[fake driver] robot in place, giving it back", flush=True)
                 sticks = (0.0, 0.0)
+        elif self._pressed():
+            sticks = (0.0, 0.0)                          # after a press: the driver's hands off the sticks
         else:
             return
         left, right = mix(*sticks, self.k)
@@ -269,6 +285,8 @@ def main():
     ap.add_argument("--imu-hz", type=float, default=50.0)
     ap.add_argument("--no-imu", action="store_true", help="publish no /nemesis/imu at all")
     ap.add_argument("--fault", action="append", default=[], metavar="KIND:START:SECONDS", help=f"KIND: {', '.join(FAULTS)}")
+    ap.add_argument("--override-hold", type=float, default=4.0, metavar="S",
+                    help="after an OVERRIDE press (/sim2real/override_press), how long the driver keeps the robot")
     ap.add_argument("--driver", action=argparse.BooleanOptionalAction, default=False,
                     help="the stand-in driver makes room when the pilot asks")
     ap.add_argument("--settings", help="the pilot's settings file, for the floor and the mixer (default settings.yaml)")
@@ -294,7 +312,7 @@ def main():
                  dropout=args.dropout, hdg_noise=args.hdg_noise, gyro_noise=args.gyro_noise, gyro_bias=args.gyro_bias,
                  imu=not args.no_imu, imu_yaw_zero=math.radians(args.imu_yaw_zero), camera_hz=args.camera_hz,
                  imu_hz=args.imu_hz, silence_s=SILENCE_S, step_s=DT, start=[x, y, math.radians(deg)], faults=faults,
-                 driver=args.driver, seed=args.seed)
+                 driver=args.driver, override_hold=args.override_hold, seed=args.seed)
 
     rclpy.init()
     node = FakeRobot(args, truth, settings)

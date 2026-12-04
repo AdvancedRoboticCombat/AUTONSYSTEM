@@ -47,9 +47,9 @@ def capture_loop(app: "Dashboard"):
         frame_count = 0
         fps_timer = time.perf_counter()
         while not app.stop.is_set() and app.fight_run == 0:  # the fight video takes over from the camera
-            t0 = time.perf_counter()
             ok, frame = cap.read()
-            t_grab = time.time()  # Unix time, for --record
+            t0 = time.perf_counter()  # when the frame came in: vision's latency counts from here
+            t_grab = time.time()      # the same moment in Unix time, for --record
             if not ok:
                 time.sleep(0.005)
                 continue
@@ -287,6 +287,18 @@ def vision_loop(app: "Dashboard"):
             app.ros.publish_centroid("nemesis", nem_h[0], nem_h[1], coasting=not nem_seen)
         if opp_h is not None:
             app.ros.publish_centroid("opponent", opp_h[0], opp_h[1], coasting=not opp_seen)
+        if app.recorder:
+            # What this frame gave, and when, for SIM2REAL/robot_report.py (camera timing and detection)
+            now = time.time()
+            def robot(px, arena, seen, conf):
+                if px is None and arena is None:
+                    return None
+                return dict(px=px[0] if px else None, py=px[1] if px else None,
+                            x=arena[0] if arena else None, y=arena[1] if arena else None, seen=seen, conf=conf)
+            app.recorder.add_vision(
+                t_grab=now - (time.perf_counter() - frame_ts), t_out=now, seq=seq, n_det=len(raw_detections),
+                nem=robot(nem, nem_h, nem_seen or (nem_h is None and nem_conf is not None), nem_conf),
+                opp=robot(opp, opp_h, opp_seen or (opp_h is None and opp_conf is not None), opp_conf))
 
         # Confidences for the page (after the swap, so labels match)
         app.state.update(
