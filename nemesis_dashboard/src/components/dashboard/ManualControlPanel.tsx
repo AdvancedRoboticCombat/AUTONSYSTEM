@@ -1,55 +1,83 @@
-import { DashboardPanel } from "./DashboardPanel";
-import { ControlBars } from "@/types/dashboard";
-import { link } from "@/lib/link";
+import { DashboardPanel } from './DashboardPanel';
+import { Section, SlantButton } from './Readouts';
+import { DashboardState } from '@/types/dashboard';
+import { DASH, signed } from '@/lib/format';
+import { link } from '@/lib/link';
+import { cn } from '@/lib/utils';
 
 interface ManualControlPanelProps {
-  data: ControlBars;
-  /** true while the driver has manual control */
-  override?: boolean;
-  onOverride?: () => void;
+  data: DashboardState;
+  connected: boolean;
+  onOverride: () => void;
+  className?: string;
 }
 
-function ControlBarGroup({ label, values }: { label: string; values: number[] }) {
+/** One channel of /control/channels, -1..1, filled from the middle. */
+function CommandBar({ label, value, note }: { label: string; value: number | null; note: string }) {
+  const v = value ?? 0;
+  const width = Math.min(1, Math.abs(v)) * 100;
   return (
-    <div className="flex-1 min-w-0">
-      <div className="section-title mb-2">{label}</div>
-      <div className="flex flex-col gap-2">
-        {values.map((value, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <span className="label !text-[10px] w-6">CH{i + 1}</span>
-            <div className="meter flex-1"><div className="meter-fill" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>
-          </div>
-        ))}
-      </div>
+    <div className="cmd">
+      <span className="cmd-label">{label}</span>
+      <span className="cmd-bar" aria-hidden="true">
+        <span className="cmd-track" />
+        {value !== null && width > 0 && <span className="cmd-fill" style={{ width, left: v < 0 ? 100 - width : 100 }} />}
+        <span className="cmd-zero" />
+      </span>
+      <span className={cn('cmd-value', value === null && 'missing')}>{signed(value, 2)}</span>
+      <span className="cmd-note">{value === null ? '' : note}</span>
     </div>
   );
 }
 
-export function ManualControlPanel({ data, override = false, onOverride }: ManualControlPanelProps) {
-  const handleSwapDetect = () => {
-    link.send({ type: "action", key: "swap_btn_pressed" });
-  };
+const tread = (v: number | null) => (v === null ? DASH : v > 0.02 ? 'fwd' : v < -0.02 ? 'rev' : 'stop');
+const blade = (v: number | null) => (v === null ? DASH : v <= -0.95 ? 'stopped' : 'spinning');
+const arm = (v: number | null) => (v === null ? DASH : v > 0.05 ? 'swing' : v < -0.05 ? 'back' : 'idle');
 
+export function ManualControlPanel({ data, connected, onOverride, className }: ManualControlPanelProps) {
+  const c = data.commands;
+  const manual = data.override;
   return (
-    <DashboardPanel title="Control" tag="04" aside={override ? "driver has the robot" : "policy has the robot"}>
-      <div className="flex flex-col h-full gap-3">
-        <div className="flex gap-8 flex-1 min-h-0">
-          <ControlBarGroup label="Vision" values={data.vision} />
-          <ControlBarGroup label="Path" values={data.path} />
+    <DashboardPanel tag="04" title="Control" className={className} aside={connected ? data.authorityNote : 'no link'}>
+      <div className="flex h-full flex-col">
+        <div className="flex gap-10">
+          <div className="flex min-w-0 flex-1 flex-col gap-4">
+            <Section title="Drive" note={c.hz > 0 ? undefined : 'no commands'} />
+            <CommandBar label="L tread" value={c.left} note={tread(c.left)} />
+            <CommandBar label="R tread" value={c.right} note={tread(c.right)} />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-4">
+            <Section title="Weapon" />
+            <CommandBar label="Blade" value={c.blade} note={blade(c.blade)} />
+            <CommandBar label="Arm" value={c.arm} note={arm(c.arm)} />
+          </div>
         </div>
 
-        <div className="flex items-center justify-center gap-6 pb-1 flex-shrink-0">
-          <button className="cy-btn" onClick={handleSwapDetect} title="Swap which detected robot is Nemesis">
-            <span>Swap detection</span>
-          </button>
-          <button
-            className={`cy-btn cy-btn-lg ${override ? "cy-btn-hazard" : ""}`}
-            onClick={onOverride}
-            aria-pressed={override}
-            title="Toggle between autonomous and manual (driver) control"
+        <div className="mt-auto flex items-center justify-center gap-7">
+          <SlantButton
+            width={240}
+            height={40}
+            lean={10}
+            disabled={!connected}
+            onClick={() => link.send({ type: 'action', key: 'swap_btn_pressed' })}
+            title="Swap which detected robot is Nemesis"
+            className="text-[12px] tracking-[2.4px]"
           >
-            <span>{override ? "Manual — return to auto" : "Override — take manual"}</span>
-          </button>
+            Swap detection
+          </SlantButton>
+          <SlantButton
+            width={400}
+            height={50}
+            lean={12}
+            tone={manual ? 'solid' : 'red'}
+            disabled={!connected}
+            onClick={onOverride}
+            aria-pressed={manual}
+            title="Toggle between autonomous and manual (driver) control"
+            className="text-[14px] tracking-[2.8px]"
+          >
+            {manual ? 'Manual — return to auto' : 'Override — take manual'}
+          </SlantButton>
         </div>
       </div>
     </DashboardPanel>

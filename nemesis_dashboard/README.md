@@ -56,6 +56,48 @@ npm test                                                                 # type 
 
 The dev server passes `/ws` on to the backend on :8080.
 
+Opened with `?demo` (or `?demo=still` to hold the values still), either page shows
+made-up data, is labelled DEMO and talks to no backend (`src/lib/demo.ts`).
+
+### Tests
+
+```sh
+scripts/test.sh derived      # the numbers the page works out (nemesis_dashboard/tests, 35 tests)
+scripts/test.sh dashboard    # the backend on a generated video, no camera or ROS: page (`/` and `/draft`), WebSocket, OVERRIDE, every state section
+```
+
+Checked so far on a Mac with the Playwright CLI against a stand-in rig (synthetic
+video, colour detector, stub ROS). Not yet checked with the real camera, YOLO, ROS 2,
+the robot or Firefox.
+
+## The page
+
+Two layouts on one backend, with the same panels:
+
+- `/` (`src/pages/Index.tsx`) is the main page. Left: 02 system health, with only
+  camera, vision and latency; 05 the Nemesis drawing; 06 IMU, the compass beside its
+  readings. Centre: 01 live feed, the picture keeps its shape and is centred (1024 ×
+  768 for a 4:3 picture at the 1920 × 1080 design size), with 04 control under it.
+  Right: 07 calc, a full-height column of large readouts. Side columns are 420 px.
+  There is no telemetry panel.
+- `/draft` (`src/pages/Draft.tsx`) is the previously approved redesign. It has 03
+  telemetry and the full system health. Side columns are 460 px.
+
+Not shown on `/`: ESC and motor telemetry (so the weapon motor's rpm, the only live
+motor reading, is on `/draft` only), fix age, detection confidence, stream fps, infer
+time and grab→paint.
+
+`?demo`, `?demo=still` and `?expand` work on both pages; `?expand` starts with the
+live feed full screen, and full screen is the same on both. The mode pill in the
+live-feed header shows Autonomous, Manual, Waiting, Policy silent or No link. The
+engagement readout and arena mini-map appear only in the full-screen feed. The layout
+is drawn for 1920×1080 and scaled to the window.
+
+A component heard and then silent for 3 s shows as silent (an alarm); one never heard
+shows a hollow marker, not an alarm. On `/draft`, only the weapon motor's speed has
+telemetry data: volts, current, temperature, drive and arm speed, and grab→paint show
+a dash.
+
 ## Layout
 
 ```
@@ -66,6 +108,7 @@ backend/pipeline.py  Capture, fight-video, vision and stream loops (one thread e
 backend/server.py    The page and its WebSocket (message formats at the top of the file)
 backend/ros_bridge.py  ROS node: centroid/override publishers, robot subscribers (only module importing rclpy)
 backend/state.py     Newest frame, and the numbers the page shows
+backend/derived.py   Numbers the page works out: distance, closing speed, time to contact, bearing, speeds, wall clearance, fix age; weapon RPM and energy, silent parts, who has the robot
 backend/tracker.py   Constant-velocity tracker in arena coordinates
 backend/recorder.py  --record
 camera_setup.py      Camera settings window (Aravis); "Done" starts the dashboard
@@ -73,7 +116,8 @@ vision/              Detectors behind one interface (base.py): yolo.py, and "non
 vision/camera_calibration.npz   Camera intrinsics, written by the Calibration tab
 utils/               homography.py (pixels to arena), camera_intrinsics.py (checkerboard calibration), geometry.py
 YOLO_models/         all_fixes_1280.pt (two classes: robot, nemesis) is the model the dashboard loads (VISION_MODEL_PATH)
-src/                 React + TypeScript + Tailwind page; src/lib/link.ts is its one connection
+src/                 React + TypeScript + Tailwind page: pages/Index.tsx (/), pages/Draft.tsx (/draft); src/lib/link.ts is its one connection (with ?demo, lib/demo.ts instead)
+tests/               unit tests (scripts/test.sh derived)
 ```
 
 ## Latency
@@ -94,6 +138,12 @@ src/                 React + TypeScript + Tailwind page; src/lib/link.ts is its 
   README says which frame the policy expects.
 - `DEFAULT_CLICKED_POINTS`: the matching pixel positions, to skip the clicking.
 - `VISION_MODEL_PATH`: the YOLO checkpoint.
+- `ARENA_WIDTH_FT`, `ARENA_HEIGHT_FT`, `HOMOG_UNIT_FT` (feet per unit of `HOMOG_DEST`,
+  0.3048 if metres) and `ARENA_ORIGIN` (`corner` or `center`): distance, speeds and wall
+  clearance depend on these. Wall clearance is to the 48 ft square, not the BattleBox
+  bulges or band.
+- `WEAPON_MOI_KGM2`, `WEAPON_POLE_PAIRS`, `WEAPON_REDUCTION`: weapon RPM and energy.
+  `WEAPON_POLE_PAIRS` (7) is not confirmed; `WEAPON_REDUCTION` (1.0) is not measured.
 
 ## What it publishes
 
@@ -102,6 +152,19 @@ src/                 React + TypeScript + Tailwind page; src/lib/link.ts is its 
 | `/nemesis/centroid`, `/opponent/centroid` | `geometry_msgs/PointStamped` | Arena position. `point.z` is 1 when the tracker is extrapolating a robot it did not detect in this frame |
 | `/nemesis/override` | `std_msgs/Bool` | The dashboard's OVERRIDE button, at 20 Hz. True = the driver has the robot |
 | `/camera/image_raw` | `sensor_msgs/Image` | Raw frames, only while something subscribes |
+
+## What it subscribes to
+
+| Topic | Type | Used for |
+| --- | --- | --- |
+| `/nemesis/imu` | `sensor_msgs/Imu` | IMU readings for the page |
+| `/nemesis/weapon/erpm` | `std_msgs/Float64` | Weapon RPM and energy |
+| `/control/channels` | `std_msgs/Float32MultiArray` | Command bars: `[left, right, blade, arm]` |
+| `/nemesis/policy/status` | `std_msgs/String` (JSON, 10 Hz) | Policy state, fight clock, swings, heading |
+
+`ros_bridge.py` also subscribes to the motor and wheel `cmd_vel` topics, `/nemesis/pose`
+and `/nemesis/predicted_arc`. The file marks those names TODO: they come from the
+simulator and are not confirmed.
 
 ## Security
 

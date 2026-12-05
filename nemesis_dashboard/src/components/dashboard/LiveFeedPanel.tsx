@@ -1,478 +1,247 @@
-import { DashboardPanel } from "./DashboardPanel";
-import { useEffect, useRef } from "react";
-import { Maximize, Minimize } from "lucide-react";
-import { link, type SegmentPolygon, type Vec2 } from "@/lib/link";
+import { MouseEvent, useEffect, useRef, useState } from 'react';
+import { Maximize, Minimize } from 'lucide-react';
+import { DashboardPanel } from './DashboardPanel';
+import { ArenaHud, EngagementHud } from './FeedHud';
+import { SlantButton, SlantPill, SlantTone } from './Readouts';
+import { containRect, drawFeed, HOMOG_POINT_COUNT } from '@/lib/feedDraw';
+import { demo, link, type Vec2, type VisionMessage } from '@/lib/link';
+import { num } from '@/lib/format';
+import { Authority, DashboardState } from '@/types/dashboard';
 
-function lerp(a: number, b: number, t: number) {
-  return a + (b - a) * t;
+const PANEL_FEED_HEIGHT = 700;  // full screen scales the overlays up from a feed this tall
+const SCREEN_HEIGHT = 1080;
+const VISION_STALE_MS = 1000;   // outlines older than the picture by this are not drawn
+const FRAMES_STALLED_MS = 1500;
+
+const MODES: Record<Authority, { text: string; tone: SlantTone }> = {
+  autonomous: { text: 'Autonomous', tone: 'accent' },
+  manual: { text: 'Manual', tone: 'solid' },
+  waiting: { text: 'Waiting', tone: 'quiet' },
+  silent: { text: 'Policy silent', tone: 'red' },
+};
+
+function ModePill({ authority, connected, note }: { authority: Authority; connected: boolean; note: string }) {
+  // Without a link nobody here knows who is driving
+  const mode = connected ? MODES[authority] : { text: 'No link', tone: 'red' as const };
+  return (
+    <span title={connected ? note : 'No link to the backend'} data-testid="mode-pill" className="my-[-5px] flex flex-none">
+      <SlantPill width={300} height={30} lean={7} tone={mode.tone} className="text-[14px] tracking-[3.64px]">
+        {/* made-up data must never pass for the robot */}
+        {demo ? `Demo · ${mode.text}` : mode.text}
+      </SlantPill>
+    </span>
+  );
 }
 
-function lerpVec(curr: Vec2, target: Vec2, t: number): Vec2 {
-  return { x: lerp(curr.x, target.x, t), y: lerp(curr.y, target.y, t) };
-}
-
-function containRect(detW: number, detH: number, cw: number, ch: number) {
-  const scale = Math.min(cw / detW, ch / detH);
-  const dw = detW * scale;
-  const dh = detH * scale;
-  const dx = (cw - dw) / 2;
-  const dy = (ch - dh) / 2;
-  return { dx, dy, dw, dh, scale };
-}
-
-function drawDot(ctx: CanvasRenderingContext2D, p: Vec2, label: string) {
-  if (label == "nemesis"){
-    ctx.fillStyle = "#5FCC5F";
-  }
-  else{
-    ctx.fillStyle = "red";
-  }
-  
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.font = "12px monospace";
-  const pad = 4;
-  const textW = ctx.measureText(label).width;
-  const bx = p.x + 8;
-  const by = p.y - 18;
-
-  ctx.fillStyle = "rgba(0,0,0,0.6)";
-  ctx.fillRect(bx, by, textW + pad * 2, 16);
-
-  ctx.fillStyle = "white";
-  ctx.fillText(label, bx + pad, by + 12);
-}
-
-const HOMOG_POINT_COUNT = 12;
-
-function drawHomogLabel(ctx: CanvasRenderingContext2D, p: Vec2, label: string, color: string) {
-  // Crosshair
-  const size = 8;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(p.x - size, p.y);
-  ctx.lineTo(p.x + size, p.y);
-  ctx.moveTo(p.x, p.y - size);
-  ctx.lineTo(p.x, p.y + size);
-  ctx.stroke();
-
-  // Circle
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Label box
-  ctx.font = "11px monospace";
-  const pad = 3;
-  const textW = ctx.measureText(label).width;
-  const bx = p.x + 12;
-  const by = p.y - 14;
-  ctx.fillStyle = "rgba(0,0,0,0.7)";
-  ctx.fillRect(bx, by, textW + pad * 2, 15);
-  ctx.fillStyle = color;
-  ctx.fillText(label, bx + pad, by + 11);
-}
-
-function drawHomogPoint(ctx: CanvasRenderingContext2D, p: Vec2, index: number, total: number) {
-  const radius = 6;
-
-  // outer ring
-  ctx.strokeStyle = "#FFD600";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // filled centre
-  ctx.fillStyle = index === total - 1 ? "#FFD600" : "rgba(255,214,0,0.5)";
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
-  ctx.fill();
-
-  // numbered label
-  const label = `H${index + 1}`;
-  ctx.font = "11px monospace";
-  const pad = 3;
-  const textW = ctx.measureText(label).width;
-  const bx = p.x + 10;
-  const by = p.y - 14;
-
-  ctx.fillStyle = "rgba(0,0,0,0.7)";
-  ctx.fillRect(bx, by, textW + pad * 2, 15);
-
-  ctx.fillStyle = "#FFD600";
-  ctx.fillText(label, bx + pad, by + 11);
-}
-
-/**
- * Apply a 3×3 homography (given as flat 9-element row-major array) to a 2-D
- * point, returning the projected result.  This is the JS equivalent of
- * cv2.perspectiveTransform for a single point.
- */
-function applyHomography(H: number[], x: number, y: number): Vec2 {
-  const w = H[6] * x + H[7] * y + H[8];
-  return {
-    x: (H[0] * x + H[1] * y + H[2]) / w,
-    y: (H[3] * x + H[4] * y + H[5]) / w,
-  };
-}
-
-/** Draw a YOLO segmentation mask polygon on the canvas. */
-function drawSegmentMask(
-  ctx: CanvasRenderingContext2D,
-  polygon: SegmentPolygon,
-  dx: number,
-  dy: number,
-  scale: number,
-  fillColor: string,
-  strokeColor: string,
-) {
-  if (polygon.length < 3) return;
-
-  ctx.save();
-  ctx.beginPath();
-  const [firstX, firstY] = polygon[0];
-  ctx.moveTo(dx + firstX * scale, dy + firstY * scale);
-  for (let i = 1; i < polygon.length; i++) {
-    ctx.lineTo(dx + polygon[i][0] * scale, dy + polygon[i][1] * scale);
-  }
-  ctx.closePath();
-
-  // Semi-transparent fill
-  ctx.fillStyle = fillColor;
-  ctx.fill();
-
-  // Outlined border
-  ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.restore();
+function useElementSize() {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 944, height: PANEL_FEED_HEIGHT });
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setSize({ width: element.clientWidth, height: element.clientHeight }));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, size] as const;
 }
 
 interface LiveFeedPanelProps {
-  expanded?: boolean;
-  onToggleExpand?: () => void;
+  data: DashboardState;
+  connected: boolean;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  className?: string;
 }
 
-export function LiveFeedPanel({ expanded = false, onToggleExpand }: LiveFeedPanelProps) {
+export function LiveFeedPanel({ data, connected, expanded, onToggleExpand, className }: LiveFeedPanelProps) {
+  const [outerRef, outer] = useElementSize();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [aspect, setAspect] = useState(4 / 3); // of the camera picture
 
-  const lastBmpRef = useRef<ImageBitmap | null>(null);
+  // Everything the drawing loop reads lives in refs: it must not wait for React
+  const frameRef = useRef<ImageBitmap | null>(null);
+  const visionRef = useRef<VisionMessage | null>(null);
+  const clicksRef = useRef<Vec2[]>([]);
+  const arcRef = useRef<Vec2[]>([]);
+  const frameAtRef = useRef(0);
+  const visionAtRef = useRef(0);
+  const dirtyRef = useRef(true);
+  const kRef = useRef(1);
 
-  const detSizeRef = useRef<{ w: number; h: number }>({ w: 480, h: 270 });
-
-  const targetNemRef = useRef<Vec2 | null>(null);
-  const targetOppRef = useRef<Vec2 | null>(null);
-
-  const currNemRef = useRef<Vec2 | null>(null);
-  const currOppRef = useRef<Vec2 | null>(null);
-
-  // Homography calibration points stored in detection-space coords
-  const homogPointsRef = useRef<Vec2[]>([]);
-
-  // Homographied world-space coords from backend (metres)
-  const nemHomogRef = useRef<{ x: number; y: number } | null>(null);
-  const oppHomogRef = useRef<{ x: number; y: number } | null>(null);
-
-  // Inverse homography matrix (world→pixel), flat 9-element row-major 3×3
-  const invHomogRef = useRef<number[] | null>(null);
-
-  // YOLO segmentation mask polygons (detection-space coords)
-  const nemSegRef = useRef<SegmentPolygon | null>(null);
-  const oppSegRef = useRef<SegmentPolygon | null>(null);
-
-  // Predicted trajectory arc from policy engine (world-space metres)
-  const predictedArcRef = useRef<Vec2[]>([]);
-
-  // Click handler stored in a ref — assigned inside useEffect, called from
-  // the React onClick on the <canvas>. This way the handler always fires on
-  // whichever canvas element is currently mounted (expanded or not).
-  const handleClickRef = useRef<(e: React.MouseEvent<HTMLCanvasElement>) => void>(() => {});
+  // Full screen: the picture keeps its shape, and the overlays sit on the picture
+  const box = expanded
+    ? containRect(aspect, 1, outer.width, outer.height)
+    : { dw: outer.width, dh: outer.height };
+  const k = expanded ? box.dh / PANEL_FEED_HEIGHT : 1;
+  const m = box.dh / SCREEN_HEIGHT;
+  kRef.current = k;
+  dirtyRef.current = true; // size or mode may have changed
 
   useEffect(() => {
-    // Camera frames. The backend sends the next one only after "ready", so
-    // there is never more than one in flight and the picture cannot lag behind.
     let unmounted = false;
-    const offFrame = link.on("frame", async (data) => {
+    // The backend sends the next frame only after "ready", so there is never
+    // more than one in flight and the picture cannot lag behind.
+    const offFrame = link.on('frame', async (data) => {
       try {
-        const bmp = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
+        const bitmap = await createImageBitmap(new Blob([data], { type: 'image/jpeg' }));
         if (unmounted) {
-          bmp.close();
+          bitmap.close();
           return;
         }
-        const prev = lastBmpRef.current;
-        lastBmpRef.current = bmp;
-        if (prev) prev.close();
+        frameRef.current?.close();
+        frameRef.current = bitmap;
+        frameAtRef.current = performance.now();
+        dirtyRef.current = true;
+        setAspect(Math.round((bitmap.width / bitmap.height) * 1000) / 1000);
       } catch {
         // A damaged frame: skip it
       } finally {
-        if (!unmounted) link.send({ type: "ready" });
+        if (!unmounted) link.send({ type: 'ready' });
       }
     });
+    const offs = [
+      offFrame,
+      link.on('vision', (vision) => {
+        visionRef.current = vision;
+        visionAtRef.current = performance.now();
+        dirtyRef.current = true;
+      }),
+      link.on('arc', (arc) => {
+        arcRef.current = arc ?? [];
+        dirtyRef.current = true;
+      }),
+      link.on('open', () => (dirtyRef.current = true)),
+      link.on('close', () => (dirtyRef.current = true)),
+    ];
 
-    const offVision = link.on("vision", (payload) => {
-      detSizeRef.current = { w: payload.detW, h: payload.detH };
+    // Redraw now and then even if nothing arrives, to say that nothing arrives
+    const tick = window.setInterval(() => (dirtyRef.current = true), 500);
+    const onResize = () => (dirtyRef.current = true);
+    window.addEventListener('resize', onResize);
 
-      targetNemRef.current = payload.nemesis
-        ? { x: payload.nemesis.cx, y: payload.nemesis.cy }
-        : null;
-
-      targetOppRef.current = payload.opponent
-        ? { x: payload.opponent.cx, y: payload.opponent.cy }
-        : null;
-
-      nemHomogRef.current = payload.nemesisHomog ?? null;
-      oppHomogRef.current = payload.opponentHomog ?? null;
-
-      // Inverse homography matrix (world→pixel)
-      invHomogRef.current = payload.invHomog ?? null;
-
-      // YOLO segmentation mask polygons
-      nemSegRef.current = payload.nemesisSegment ?? null;
-      oppSegRef.current = payload.opponentSegment ?? null;
-
-      if (targetNemRef.current && !currNemRef.current) {
-        currNemRef.current = { ...targetNemRef.current };
-      }
-      if (targetOppRef.current && !currOppRef.current) {
-        currOppRef.current = { ...targetOppRef.current };
-      }
-    });
-
-    // Predicted trajectory arc from policy engine
-    const offArc = link.on("arc", (arc) => {
-      predictedArcRef.current = arc ?? [];
-    });
-
-    let rafId = 0;
-
-    const drawLoop = () => {
+    let raf = 0;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
       const canvas = canvasRef.current;
-      const ctx = canvas?.getContext("2d");
-      const bmp = lastBmpRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!dirtyRef.current || !canvas || !ctx || !canvas.clientWidth) return;
+      dirtyRef.current = false;
 
-      if (canvas && ctx) {
-        const cssW = canvas.clientWidth;
-        const cssH = canvas.clientHeight;
-        if (canvas.width !== cssW || canvas.height !== cssH) {
-          canvas.width = cssW;
-          canvas.height = cssH;
-        }
-
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        if (bmp) {
-          const { w: detW, h: detH } = detSizeRef.current;
-          const { dx, dy, dw, dh, scale } = containRect(detW, detH, canvas.width, canvas.height);
-          ctx.drawImage(bmp, dx, dy, dw, dh);
-
-          // Draw YOLO segmentation masks (behind the centroid dots)
-          const nemSeg = nemSegRef.current;
-          const oppSeg = oppSegRef.current;
-          if (nemSeg) {
-            drawSegmentMask(ctx, nemSeg, dx, dy, scale, "rgba(95,204,95,0.25)", "rgba(95,204,95,0.7)");
-          }
-          if (oppSeg) {
-            drawSegmentMask(ctx, oppSeg, dx, dy, scale, "rgba(255,60,60,0.25)", "rgba(255,60,60,0.7)");
-          }
-
-          const alpha = 0.2;
-          const tNem = targetNemRef.current;
-          const tOpp = targetOppRef.current;
-
-          if (tNem && currNemRef.current) currNemRef.current = lerpVec(currNemRef.current, tNem, alpha);
-          if (tOpp && currOppRef.current) currOppRef.current = lerpVec(currOppRef.current, tOpp, alpha);
-
-          if (currNemRef.current) {
-            const p = {
-              x: dx + currNemRef.current.x * scale,
-              y: dy + currNemRef.current.y * scale,
-            };
-            drawDot(ctx, p, "nemesis");
-          }
-
-          if (currOppRef.current) {
-            const p = {
-              x: dx + currOppRef.current.x * scale,
-              y: dy + currOppRef.current.y * scale,
-            };
-            drawDot(ctx, p, "opponent");
-          }
-
-          // Draw homography calibration points
-          const hPts = homogPointsRef.current;
-          for (let i = 0; i < hPts.length; i++) {
-            const hp = {
-              x: dx + hPts[i].x * scale,
-              y: dy + hPts[i].y * scale,
-            };
-            drawHomogPoint(ctx, hp, i, hPts.length);
-          }
-
-          // Draw homographied world-space positions back onto the main
-          // video feed by applying the inverse homography (world→pixel).
-          const nemH = nemHomogRef.current;
-          const oppH = oppHomogRef.current;
-          const invH = invHomogRef.current;
-
-          if (invH && (nemH !== null || oppH !== null)) {
-            // Convert world-space → detection-pixel-space → canvas-space
-            const worldToCanvas = (wx: number, wy: number): Vec2 => {
-              const det = applyHomography(invH, wx, wy);
-              return { x: dx + det.x * scale, y: dy + det.y * scale };
-            };
-
-            if (nemH) {
-              const p = worldToCanvas(nemH.x, nemH.y);
-              drawHomogLabel(ctx, p, `N (${nemH.x.toFixed(2)},${nemH.y.toFixed(2)})`, "#5FCC5F");
-            }
-            if (oppH) {
-              const p = worldToCanvas(oppH.x, oppH.y);
-              drawHomogLabel(ctx, p, `O (${oppH.x.toFixed(2)},${oppH.y.toFixed(2)})`, "red");
-            }
-
-            // Draw predicted trajectory arc from the policy engine
-            const arc = predictedArcRef.current;
-            if (arc.length >= 2) {
-              ctx.save();
-              ctx.beginPath();
-              const p0 = worldToCanvas(arc[0].x, arc[0].y);
-              ctx.moveTo(p0.x, p0.y);
-              for (let i = 1; i < arc.length; i++) {
-                const pi = worldToCanvas(arc[i].x, arc[i].y);
-                ctx.lineTo(pi.x, pi.y);
-              }
-              // Gradient fade: bright near robot → dim at end
-              const pLast = worldToCanvas(arc[arc.length - 1].x, arc[arc.length - 1].y);
-              const grad = ctx.createLinearGradient(p0.x, p0.y, pLast.x, pLast.y);
-              grad.addColorStop(0, "rgba(0,200,255,0.9)");
-              grad.addColorStop(1, "rgba(0,200,255,0.15)");
-              ctx.strokeStyle = grad;
-              ctx.lineWidth = 2;
-              ctx.stroke();
-
-              // Arrowhead at the tip
-              if (arc.length >= 2) {
-                const last = worldToCanvas(arc[arc.length - 1].x, arc[arc.length - 1].y);
-                const prev = worldToCanvas(arc[arc.length - 2].x, arc[arc.length - 2].y);
-                const angle = Math.atan2(last.y - prev.y, last.x - prev.x);
-                const headLen = 8;
-                ctx.beginPath();
-                ctx.moveTo(last.x, last.y);
-                ctx.lineTo(last.x - headLen * Math.cos(angle - 0.5), last.y - headLen * Math.sin(angle - 0.5));
-                ctx.moveTo(last.x, last.y);
-                ctx.lineTo(last.x - headLen * Math.cos(angle + 0.5), last.y - headLen * Math.sin(angle + 0.5));
-                ctx.strokeStyle = "rgba(0,200,255,0.7)";
-                ctx.lineWidth = 2;
-                ctx.stroke();
-              }
-              ctx.restore();
-            }
-          }
-        } else {
-          ctx.fillStyle = "rgba(255,60,90,0.9)";
-          ctx.font = "14px 'Share Tech Mono', monospace";
-          ctx.fillText("NO SIGNAL  //  waiting for camera stream", 14, 26);
-        }
+      // Backing store in real screen pixels (the stage is scaled), drawing in layout pixels
+      const { width, height } = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const bw = Math.round(width * ratio);
+      const bh = Math.round(height * ratio);
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw;
+        canvas.height = bh;
       }
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      ctx.setTransform(bw / cw, 0, 0, bh / ch, 0, 0);
 
-      rafId = requestAnimationFrame(drawLoop);
+      const quiet = performance.now() - frameAtRef.current;
+      const current = visionRef.current && frameAtRef.current - visionAtRef.current < VISION_STALE_MS;
+      drawFeed(ctx, cw, ch, {
+        frame: frameRef.current,
+        vision: current ? visionRef.current : null,
+        clicks: clicksRef.current,
+        arc: arcRef.current,
+        warning: !frameRef.current ? null
+          : demo ? 'DEMO DATA // NOT CONNECTED TO THE ROBOT'
+          : !link.connected ? 'NO LINK // PICTURE FROZEN'
+          : quiet > FRAMES_STALLED_MS ? `NO NEW FRAMES FOR ${Math.floor(quiet / 1000)} s`
+          : null,
+        k: kRef.current,
+      });
     };
-
-    rafId = requestAnimationFrame(drawLoop);
-
-    // ============================================================
-    // CANVAS CLICK — handler stored in a ref so the React onClick
-    // on the <canvas> always calls the latest version, even after
-    // the component re-renders (e.g. expand/collapse).
-    // ============================================================
-    handleClickRef.current = (e: React.MouseEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const cx = e.clientX - rect.left;
-      const cy = e.clientY - rect.top;
-
-      // Map canvas-pixel → detection-pixel using the same transform
-      // the draw loop uses (containRect).
-      const { w: detW, h: detH } = detSizeRef.current;
-      const { dx, dy, scale } = containRect(detW, detH, canvas.width, canvas.height);
-      const detX = (cx - dx) / scale;
-      const detY = (cy - dy) / scale;
-
-      // Mirror backend logic: keep at most HOMOG_POINT_COUNT points
-      const pts = homogPointsRef.current;
-      if (pts.length >= HOMOG_POINT_COUNT) {
-        pts.shift();
-      }
-      pts.push({ x: detX, y: detY });
-
-      link.send({ type: "canvas-click", x: detX, y: detY });
-    };
-    // ============================================================
+    raf = requestAnimationFrame(draw);
 
     return () => {
       unmounted = true;
-      cancelAnimationFrame(rafId);
-      offFrame();
-      offVision();
-      offArc();
-
-      const prev = lastBmpRef.current;
-      if (prev) prev.close();
-      lastBmpRef.current = null;
+      cancelAnimationFrame(raf);
+      window.clearInterval(tick);
+      window.removeEventListener('resize', onResize);
+      offs.forEach((off) => off());
+      frameRef.current?.close();
+      frameRef.current = null;
     };
   }, []);
 
-  const wrapper = expanded
-    ? "fixed inset-0 z-[9999] bg-background flex flex-col"
-    : "";
+  // A click on the picture: one floor-mapping point, in camera pixels
+  const handleClick = (event: MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const frame = frameRef.current;
+    const vision = visionRef.current;
+    if (!canvas || !frame || !vision) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) * canvas.clientWidth) / rect.width;
+    const y = ((event.clientY - rect.top) * canvas.clientHeight) / rect.height;
+    const r = containRect(frame.width, frame.height, canvas.clientWidth, canvas.clientHeight);
+    const point = { x: ((x - r.dx) * vision.detW) / r.dw, y: ((y - r.dy) * vision.detH) / r.dh };
+    // Mirror the backend: keep at most HOMOG_POINT_COUNT points
+    clicksRef.current = [...clicksRef.current, point].slice(-HOMOG_POINT_COUNT);
+    dirtyRef.current = true;
+    link.send({ type: 'canvas-click', x: point.x, y: point.y });
+  };
 
-  const feedButton =
-    "border border-primary/60 bg-background/80 backdrop-blur text-primary hover:bg-primary hover:text-black transition-colors";
-
-  const inner = (
-    <div className={`relative w-full h-full bg-black/60 border border-primary/25 overflow-hidden ${expanded ? "flex-1" : ""}`}>
-      <canvas ref={canvasRef} className="w-full h-full" onClick={(e) => handleClickRef.current(e)} />
-      <div className="absolute top-2 right-2 flex gap-2" style={{ zIndex: 10000 }}>
-        <button
-          onClick={() => link.send({ type: "action", key: "fight_video_btn_pressed" })}
-          className={`${feedButton} px-2 text-xs uppercase tracking-widest`}
-          title="Play the recorded fight through the detector instead of the camera (press again to restart)"
-        >
-          Run fight video
-        </button>
-        {onToggleExpand && (
-          <button
-            onClick={onToggleExpand}
-            className={`${feedButton} p-1.5`}
-            title={expanded ? "Collapse camera" : "Expand camera"}
-          >
-            {expanded ? <Minimize size={16} /> : <Maximize size={16} />}
-          </button>
-        )}
-      </div>
-    </div>
-  );
-
-  if (expanded) {
-    return (
-      <div className={wrapper}>
-        <div className="px-3 pt-3 pb-1 flex-shrink-0">
-          <h2 className="panel-header text-sm">LIVE FEED</h2>
-        </div>
-        {inner}
-      </div>
-    );
-  }
+  const inset = 14;
+  const fps = data.vision.captureFps;
 
   return (
-    <DashboardPanel title="Live Feed" tag="01" aside="click the feed to set arena points">
-      {inner}
+    <DashboardPanel
+      tag="01"
+      title="Live Feed"
+      className={className}
+      center={<ModePill authority={data.authority} connected={connected} note={data.authorityNote} />}
+      aside={<span className="inline-block min-w-[48px] text-right">{connected && fps !== null ? `${num(fps)} fps` : ''}</span>}
+    >
+      <div ref={outerRef} className={expanded ? 'feed-full' : 'feed'}>
+        <div className="relative" style={expanded ? { width: box.dw, height: box.dh } : { width: '100%', height: '100%' }}>
+          <canvas ref={canvasRef} className="block h-full w-full" onClick={handleClick} aria-label="Camera feed" />
+          <div className="feed-vignette" />
+
+          <div className="feed-layer" style={{ width: box.dw / k, height: box.dh / k, transform: `scale(${k})` }}>
+            <span className="bracket" style={{ left: inset, top: inset, borderLeftWidth: 2, borderTopWidth: 2 }} />
+            <span className="bracket" style={{ right: inset, top: inset, borderRightWidth: 2, borderTopWidth: 2 }} />
+            <span className="bracket" style={{ right: inset, bottom: inset, borderRightWidth: 2, borderBottomWidth: 2 }} />
+            <span className="bracket" style={{ left: inset, bottom: inset, borderLeftWidth: 2, borderBottomWidth: 2 }} />
+
+            <div className="absolute right-[30px] top-[30px] flex items-center gap-[10px]">
+              <SlantButton
+                width={190}
+                height={28}
+                lean={7}
+                disabled={!connected}
+                onClick={() => link.send({ type: 'action', key: 'fight_video_btn_pressed' })}
+                title="Play the recorded fight through the detector instead of the camera (press again to restart)"
+                className="text-[10px] tracking-[1.8px]"
+              >
+                Run fight video
+              </SlantButton>
+              <button
+                type="button"
+                className="feed-expand"
+                onClick={onToggleExpand}
+                title={expanded ? 'Collapse camera' : 'Expand camera'}
+                aria-label={expanded ? 'Collapse camera' : 'Expand camera'}
+              >
+                {expanded ? <Minimize size={16} /> : <Maximize size={16} />}
+              </button>
+            </div>
+
+            <span className="feed-hint">Click the feed to set arena points</span>
+          </div>
+
+          {expanded && (
+            <>
+              <EngagementHud data={data.engagement} style={{ left: 46 * m, top: 46 * m, transform: `scale(${m})` }} />
+              <ArenaHud data={data.arena} bandDir={data.fight.bandDir} style={{ left: 46 * m, bottom: 46 * m, transform: `scale(${m})` }} />
+            </>
+          )}
+        </div>
+      </div>
     </DashboardPanel>
   );
 }
