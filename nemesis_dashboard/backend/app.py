@@ -9,19 +9,22 @@ import logging.handlers
 import os
 import signal
 import threading
+import time
 from typing import List, Optional, Tuple
 
 import vision
 from utils.homography import Homography
 
-from . import pipeline
-from .config import LOCAL_HOSTS, LOG_DIR, Config, resolve
+from . import derived, pipeline
+from .config import LOCAL_HOSTS, LOG_DIR, WATCHDOG_TIMEOUT, Config, resolve
 from .recorder import FrameRecorder
 from .server import WebServer
 from .state import DashboardState, FrameStore
 
 log = logging.getLogger("nemesis")
 audit = logging.getLogger("nemesis.audit")
+
+STALE_VIDEO_S = 1.0  # no new frame for this long: the page's frame rates drop to 0
 
 
 class NullRos:
@@ -77,7 +80,12 @@ class Dashboard:
         self.override = config.start_manual  # True = the driver has the robot
         self.swap = False                    # swap which detection is Nemesis
         self.detector = detector
-        self.homography = Homography(config.homog_dest, config.homog_dest_3d, config.nemesis_center_height)
+        # What the page's numbers are worked out from (derived.py)
+        self.combat = derived.CombatTracker(config.arena_width_ft, config.arena_height_ft)
+        self.robot = derived.RobotLink(WATCHDOG_TIMEOUT, config.weapon_pole_pairs, config.weapon_reduction,
+                                       config.weapon_moi_kgm2)
+
+        self.homography = self._new_homography()
         if config.default_clicked_points:
             self.homography.compute(config.default_clicked_points)
         self.fight_run = 0                   # 0 = live camera; +1 each time the fight video (re)starts
@@ -92,6 +100,7 @@ class Dashboard:
         self._fight_lock = threading.Lock()  # one fight-video start at a time
         self._fight_thread: Optional[threading.Thread] = None
         self._threads: List[threading.Thread] = []
+        self.refresh()  # every section exists before the first page connects
 
     # ---------- run ----------
 
@@ -157,6 +166,28 @@ class Dashboard:
         thread.start()
         self._threads.append(thread)
 
+    def _new_homography(self) -> Homography:
+        """An empty floor mapping onto HOMOG_DEST."""
+        cfg = self.config
+        return Homography(cfg.homog_dest, cfg.homog_dest_3d, cfg.nemesis_center_height,
+                          unit_ft=cfg.homog_unit_ft, origin=cfg.arena_origin)
+
+    def refresh(self):
+        """Brings the derived numbers of the page up to date (the web server calls
+        this several times a second, whether or not anything arrives)."""
+        now = time.perf_counter()
+        authority, note = self.robot.authority(now, self.override, self.config.use_ros)
+        self.state.update(authority=authority, authorityNote=note, floorMap=self.homography.matrix is not None,
+                          **self.robot.snapshot(now),
+                          **self.combat.snapshot(now, self.robot.heading(now)))
+        # Frame rates are only reported while frames arrive: say 0 once they stop
+        frame_age = self.frames.age(now)
+        if frame_age is not None and frame_age > STALE_VIDEO_S and self.state.vision("captureFps"):
+            self.state.update("vision", captureFps=0)
+        vision_age = self.combat.vision_age(now)
+        if vision_age is not None and vision_age > STALE_VIDEO_S:
+            self.state.update("vision", fps=0, latencyMs=None, inferMs=None, nemConfidence=0, oppConfidence=0)
+
     def _load_detector(self):
         cfg = self.config
         options = {"model_path": resolve(cfg.vision_model_path), "mode": cfg.vision_mode}
@@ -171,6 +202,7 @@ class Dashboard:
             before = self.override
             self.override = manual
         self.state.update(override=manual)
+        self.refresh()
         self.server.push_state()
         mode = "MANUAL (driver has the robot)" if manual else "AUTONOMOUS (policy has the robot)"
         if manual != before:
@@ -181,6 +213,7 @@ class Dashboard:
     def handle_action(self, key: str, who: str):
         if key == "swap_btn_pressed":
             self.swap = not self.swap
+            self.combat.reset()  # the tracks changed owners
             audit.info("Swap detection %s, from %s", "ON" if self.swap else "OFF", who)
         elif key == "fight_video_btn_pressed":
             audit.info("Run fight video, from %s", who)
@@ -205,7 +238,7 @@ class Dashboard:
             points = self._clicked_points[:needed]
             self._clicked_points = []  # reset for next calibration
         # A new object, swapped in whole: the vision loop never sees half an update
-        homography = Homography(cfg.homog_dest, cfg.homog_dest_3d, cfg.nemesis_center_height)
+        homography = self._new_homography()
         homography.compute(points)
         if homography.matrix is not None:
             self.homography = homography
@@ -239,11 +272,13 @@ class Dashboard:
             if os.path.exists(path):
                 with open(path) as f:
                     points = json.load(f)
+                # In feet from a corner, whatever HOMOG_DEST is in
                 homography = Homography(points["arena_points_ft"], cfg.homog_dest_3d, cfg.nemesis_center_height)
                 homography.compute(points["pixel_points"])
                 self.homography = homography
             else:
                 log.info("No %s: playing the fight video without arena positions.", path)
+            self.combat.reset()
             self.fight_run += 1
             thread = threading.Thread(target=pipeline.fight_video_loop, args=(self, self.fight_run),
                                       name="fight-video", daemon=True)

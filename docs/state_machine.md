@@ -22,6 +22,11 @@ flowchart LR
     DASH -- /nemesis/override 20 Hz --> POL
     DASH -- /nemesis/override 20 Hz --> MUX
     IMU -- /nemesis/imu --> POL
+    IMU -- /nemesis/imu --> DASH
+    IMU -- /nemesis/weapon/erpm --> DASH
+    POL -- /nemesis/policy/status 10 Hz --> DASH
+    POL -- /control/channels --> DASH
+    MUX -- /control/channels --> DASH
     LORA[Robot IMU over LoRa<br/>/dev/ttyUSB0] --> IMU
     TXUSB[Zorro as USB joystick] --> RAD
     RAD -- /radiomaster/channels 200 Hz --> MUX
@@ -39,6 +44,15 @@ and nothing in the control path reads it.
 `/control/channels` is `[left, right, blade, arm]`, each -1..1. Two nodes publish to it
 (policy and mux); there is no arbiter. Each decides for itself from its own copy of
 `/nemesis/override`, and the PPM node sends whichever message came last.
+
+The dashboard subscribes to `/nemesis/imu`, `/nemesis/weapon/erpm`, `/control/channels` and
+`/nemesis/policy/status` to show them on its page. `saw_policy_node` publishes
+`/nemesis/policy/status` (std_msgs/String, JSON, 10 Hz) for the dashboard only
+(`saw_policy.py`). `telemetry_receiver` publishes `/nemesis/weapon/erpm` only when the
+firmware sends ERPM (`telemetry_receiver_ros.py`).
+
+Dashboard subscriptions and `/nemesis/policy/status` added 2026-12-05 from branch
+`ih/update-ui-20261205` (uncommitted).
 
 ## 2. Who has the robot
 

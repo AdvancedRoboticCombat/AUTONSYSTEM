@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from typing import TYPE_CHECKING
@@ -11,9 +12,11 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-from std_msgs.msg import Float64, Bool, Float32MultiArray
+from std_msgs.msg import Float64, Bool, Float32MultiArray, String
 from geometry_msgs.msg import PointStamped, PoseStamped
 from sensor_msgs.msg import Imu, Image
+
+from utils.geometry import quat_to_yaw_deg
 
 from .config import FRAME_ID, OVERRIDE_PUBLISH_HZ
 
@@ -39,14 +42,17 @@ class NemesisNode(Node):
         )
         self.image_pub = self.create_publisher(Image, "/camera/image_raw", image_qos)
 
-        # --- Subscribers (incoming from robot) ---
-        # TODO: confirm real topic names
+        # --- Subscribers: what the page shows about the robot and the policy ---
+        self.create_subscription(Imu, "/nemesis/imu", self._on_imu_data, 50)
+        self.create_subscription(Float64, "/nemesis/weapon/erpm", self._on_weapon_erpm, 10)
+        self.create_subscription(Float32MultiArray, "/control/channels", self._on_commands, 10)
+        self.create_subscription(String, "/nemesis/policy/status", self._on_policy_status, 10)
+        # TODO: confirm real topic names (these four come from the simulator)
         self.create_subscription(Float64, "/nemesis/weapon_motor/cmd_vel", self._on_weapon_motor_data, 10)
         self.create_subscription(Float64, "/nemesis/arm_motor/cmd_vel", self._on_arm_motor_data, 10)
         self.create_subscription(Float64, "/nemesis/left_wheels/cmd_vel", self._on_left_wheel_data, 10)
         self.create_subscription(Float64, "/nemesis/right_wheels/cmd_vel", self._on_right_wheel_data, 10)
         self.create_subscription(PoseStamped, "/nemesis/pose", self._on_pose_data, 10)
-        self.create_subscription(Imu, "/nemesis/imu", self._on_imu_data, 10)
         self.create_subscription(Float32MultiArray, "/nemesis/predicted_arc", self._on_predicted_arc, 10)
 
         # Publish the override state at a fixed rate, independent of the camera:
@@ -54,11 +60,6 @@ class NemesisNode(Node):
         self.create_timer(1.0 / OVERRIDE_PUBLISH_HZ, self._publish_override_state)
 
         self.get_logger().info("--- NEMESIS BACKEND NODE READY ---")
-        self.KEDataThresh = 20  # TUNE IF NEEDED COULD BE TOO SLOW
-        self.lastAvgKE = 0
-        self.dataCounter = 0
-        self.currAvgKE = 0
-        self.currAvgSum = 0
 
     def _publish_override_state(self):
         msg = Bool()
@@ -98,46 +99,45 @@ class NemesisNode(Node):
         msg.data = frame.tobytes()
         self.image_pub.publish(msg)
 
-    # --- Incoming robot data handlers ---
+    # --- Incoming robot data handlers: all of it goes to app.robot (derived.py) ---
     def _on_weapon_motor_data(self, msg):
-        state = self.app.state
-        rpm = msg.data
-        state.update("telemetry", "weapon", motorRPM=rpm)
-        angvel = rpm * (2 * math.pi / 60)
-        MOI = 0.0990301366  # kgm^2
-        KE = (1 / 2) * MOI * (angvel ** 2)
-        state.heard("weapon_motor", time.time())
-        if self.dataCounter >= self.KEDataThresh:
-            # Window full: keep its mean as the previous average, start a new one.
-            self.lastAvgKE = self.currAvgKE
-            self.currAvgSum = 0.0
-            self.dataCounter = 0
-        self.currAvgSum += KE
-        self.dataCounter += 1
-        self.currAvgKE = self.currAvgSum / self.dataCounter
-        state.update("calculations", "weapon", kineticEnergy=self.currAvgKE)
-        if self.lastAvgKE >= 0.2 * self.currAvgKE:
-            state.update("calculations", "weapon", kineticETransfer=self.lastAvgKE - self.currAvgKE)
+        self.app.robot.on_weapon_rpm(time.perf_counter(), msg.data)
 
     def _on_arm_motor_data(self, msg):
         # TODO: not yet wired up — arm motor RPM → telemetry
-        self.app.state.heard("arm_motor", time.time())
+        self.app.robot.heard("arm_motor", time.perf_counter())
 
     def _on_left_wheel_data(self, msg):
-        # TODO: not yet wired up — left wheel speed → calculations
-        self.app.state.heard("leftWheel_motor", time.time())
+        # TODO: not yet wired up — left wheel speed → telemetry
+        self.app.robot.heard("leftWheel_motor", time.perf_counter())
 
     def _on_right_wheel_data(self, msg):
-        # TODO: not yet wired up — right wheel speed → calculations
-        self.app.state.heard("rightWheel_motor", time.time())
+        # TODO: not yet wired up — right wheel speed → telemetry
+        self.app.robot.heard("rightWheel_motor", time.perf_counter())
+
+    def _on_weapon_erpm(self, msg: Float64):
+        self.app.robot.on_weapon_erpm(time.perf_counter(), msg.data)
+
+    def _on_commands(self, msg: Float32MultiArray):
+        self.app.robot.on_commands(time.perf_counter(), list(msg.data))
+
+    def _on_policy_status(self, msg: String):
+        try:
+            status = json.loads(msg.data)
+        except ValueError:
+            self.get_logger().warn("/nemesis/policy/status is not JSON", throttle_duration_sec=10)
+            return
+        self.app.robot.on_policy_status(time.perf_counter(), status)
 
     def _on_pose_data(self, msg: PoseStamped):
         # TODO: not yet wired up — pose → dashboard
         return
 
     def _on_imu_data(self, msg: Imu):
-        # TODO: not yet wired up — IMU orientation → imu.rotation (utils.geometry.quat_to_yaw_deg)
-        return
+        q = msg.orientation
+        norm = math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z)
+        yaw = quat_to_yaw_deg(q.x, q.y, q.z, q.w) if 0.9 < norm < 1.1 else None  # else: no orientation sent
+        self.app.robot.on_imu(time.perf_counter(), yaw, msg.angular_velocity.z)
 
     def _on_predicted_arc(self, msg: Float32MultiArray):
         """Receives flat [x0,y0, x1,y1, ...] arc from policy engine, forwards to frontend."""

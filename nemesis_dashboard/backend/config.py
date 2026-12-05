@@ -67,6 +67,20 @@ HOMOG_DEST3D: List[Tuple[float, float]] = []            # arena-space destinatio
 NEMESIS_CENTER_HEIGHT = 1.0  # TODO
 
 # =========================
+# Arena and weapon, for the numbers derived on the page (backend/derived.py).
+# Distance, speeds and wall clearance are worked out from HOMOG_DEST positions,
+# so these must say what HOMOG_DEST is entered in (see the repository README and
+# nemesis_policy_engine/config/saw_policy.yaml: units, origin, test floor size).
+# =========================
+ARENA_WIDTH_FT = 48.0   # along arena x
+ARENA_HEIGHT_FT = 48.0  # along arena y
+HOMOG_UNIT_FT = 1.0     # feet per unit of HOMOG_DEST (0.3048 if it is in metres)
+ARENA_ORIGIN = "corner" # where HOMOG_DEST's (0, 0) is: "corner" or "center"
+WEAPON_MOI_KGM2 = 0.0990301366  # moment of inertia of the spinning weapon
+WEAPON_POLE_PAIRS = 7   # ERPM / this = motor RPM (assumed in transmitter.ino) TODO: confirm
+WEAPON_REDUCTION = 1.0  # motor turns per weapon turn TODO: measure
+
+# =========================
 # ROS and status
 # =========================
 FRAME_ID = "image"
@@ -120,6 +134,15 @@ class Config:
     host: str = HOST
     port: int = PORT
     allow_hosts: Tuple[str, ...] = ()            # extra host names the page may be opened under
+
+    # Arena and weapon (backend/derived.py)
+    arena_width_ft: float = ARENA_WIDTH_FT
+    arena_height_ft: float = ARENA_HEIGHT_FT
+    homog_unit_ft: float = HOMOG_UNIT_FT
+    arena_origin: str = ARENA_ORIGIN
+    weapon_moi_kgm2: float = WEAPON_MOI_KGM2
+    weapon_pole_pairs: float = WEAPON_POLE_PAIRS
+    weapon_reduction: float = WEAPON_REDUCTION
 
     # ROS; start_manual True = the driver has the robot until OVERRIDE is pressed
     use_ros: bool = True

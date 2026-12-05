@@ -15,6 +15,11 @@ In
     /nemesis/policy/reset                   std_msgs/Empty: the next release of override starts a new fight
     /nemesis/weapon/erpm                    std_msgs/Float64: blade speed, used only if blade_full_erpm is set
 Out
+    /nemesis/policy/status                  std_msgs/String, JSON, 10 Hz, for the dashboard only:
+                                            state (waiting, manual, stale, bell or driving), detail,
+                                            fightOn, timeLeftS, swingsLeft, swings, headingRad (in the
+                                            camera's arena coordinates), weaponEnabled, bandDir (the
+                                            arena direction of the BattleBox's band wall)
     /control/channels                       std_msgs/Float32MultiArray [left, right, blade, arm]
                                             left, right  tread speed, -1..1 of top speed
                                             blade        -1 stopped .. +1 full   (held at -1 unless weapon_enabled)
@@ -32,6 +37,7 @@ policy keeps driving unless stop_at_bell is set.
 
 Parameters are documented in config/saw_policy.yaml.
 """
+import json
 import math
 import os
 import sys
@@ -43,7 +49,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Bool, Empty, Float32MultiArray, Float64
+from std_msgs.msg import Bool, Empty, Float32MultiArray, Float64, String
 
 
 def _wrap(a):
@@ -136,6 +142,7 @@ class SawPolicyNode(Node):
         self._tracking = False                # the heading estimate is running
         self._throttle = 0.0
         self._bell_said = False
+        self._state, self._detail = "waiting", ""   # what the control loop last did, for the status
 
         self.create_subscription(PointStamped, "/nemesis/centroid", self._on_own, 10)
         self.create_subscription(PointStamped, "/opponent/centroid", self._on_opp, 10)
@@ -144,8 +151,10 @@ class SawPolicyNode(Node):
         self.create_subscription(Empty, "/nemesis/policy/reset", self._on_reset, 10)
         self.create_subscription(Float64, "/nemesis/weapon/erpm", self._on_erpm, 10)
         self.pub = self.create_publisher(Float32MultiArray, "/control/channels", 10)
+        self.status_pub = self.create_publisher(String, "/nemesis/policy/status", 10)
         self.dt = CTRL_DT
         self.create_timer(CTRL_DT, self._tick)
+        self.create_timer(0.1, self._publish_status)
 
         meta = self.pilot.meta
         self.get_logger().info(
@@ -209,10 +218,13 @@ class SawPolicyNode(Node):
         dyaw, self._dyaw = self._dyaw, 0.0
         fresh, self._own_new = self._own_new, False
         if self._own is None or self._opp is None or self._imu_t is None:
-            log.info("Waiting for " + ", ".join(name for name, have in (
-                ("our position (/nemesis/centroid)", self._own is not None),
-                ("their position (/opponent/centroid)", self._opp is not None),
-                ("the IMU (/nemesis/imu)", self._imu_t is not None)) if not have) + ".", throttle_duration_sec=5)
+            missing = [(name, topic) for name, topic, have in (
+                ("our position", "/nemesis/centroid", self._own is not None),
+                ("their position", "/opponent/centroid", self._opp is not None),
+                ("the IMU", "/nemesis/imu", self._imu_t is not None)) if not have]
+            self._state, self._detail = "waiting", "waiting for " + ", ".join(name for name, _ in missing)
+            log.info("Waiting for " + ", ".join(f"{name} ({topic})" for name, topic in missing) + ".",
+                     throttle_duration_sec=5)
             return
         x, y = self._own
         ex, ey = self._opp
@@ -225,6 +237,7 @@ class SawPolicyNode(Node):
         a = self.heading.update(x, y, fresh, self._gyro, dyaw, 0.0 if self._override else self._throttle, dist)
 
         if self._override:
+            self._state, self._detail = "manual", ""
             self._pause()
             return
         own_age, imu_age = self._age(self._own_t), self._age(self._imu_t)
@@ -232,6 +245,7 @@ class SawPolicyNode(Node):
             what = (f"our position is {own_age:.1f} s old (vision lost?)" if own_age > self.stale_s
                     else f"the IMU is {imu_age:.1f} s old (telemetry lost?)")
             log.warn(f"Not driving: {what}.", throttle_duration_sec=1)
+            self._state, self._detail = "stale", what
             self._pause()
             return
 
@@ -248,12 +262,14 @@ class SawPolicyNode(Node):
             self._paused_at = None
 
         if self.stop_at_bell and self.pilot.time_left <= 0.0:
+            self._state, self._detail = "bell", ""
             if not self._bell_said:
                 log.info("The fight clock has run out: the policy has stopped. "
                          "Publish std_msgs/Empty on /nemesis/policy/reset for another fight.")
                 self._bell_said = True
             return
 
+        self._state, self._detail = "driving", ""
         blade_read = -1.0
         if self.blade_full_erpm > 0.0 and self._erpm is not None:
             blade_read = min(1.0, abs(self._erpm) / self.blade_full_erpm)
@@ -273,6 +289,32 @@ class SawPolicyNode(Node):
         if cmd.fired:
             log.info(f"Swing {self.pilot.cfg.swings - cmd.swings_left} of {self.pilot.cfg.swings}"
                      + ("" if self.weapon_enabled else " (not sent: weapon output off)"))
+
+    def _publish_status(self):
+        """What the dashboard shows about the fight. Reads only, and a fault here
+        must never stop the control loop."""
+        try:
+            time_left, swings_left = float(self.pilot.cfg.fight_s), int(self.pilot.cfg.swings)  # before the fight
+            if self._fight_on:
+                time_left = float(self.pilot.time_left)
+                if self._paused_at is not None:             # the fight clock keeps running while paused
+                    time_left = max(0.0, time_left - self._age(self._paused_at))
+                swings_left = int(self.pilot.gate.swings_left()[0])
+            heading = None
+            if self._tracking:                              # back into the camera's arena coordinates
+                a = self.heading.heading
+                heading = _wrap(-a if self.arena.y_down else a)
+            band = None
+            if self.arena.wall is not None:                 # BattleBox: the band is on the policy's y = 0 wall
+                band = [0, 1] if self.arena.y_down else [0, -1]
+            status = {"state": self._state, "detail": self._detail, "fightOn": self._fight_on,
+                      "timeLeftS": round(time_left, 1), "swingsLeft": swings_left,
+                      "swings": int(self.pilot.cfg.swings),
+                      "headingRad": None if heading is None or not math.isfinite(heading) else round(heading, 4),
+                      "weaponEnabled": self.weapon_enabled, "bandDir": band}
+            self.status_pub.publish(String(data=json.dumps(status, allow_nan=False)))
+        except Exception as error:
+            self.get_logger().warn(f"Status not published: {error!r}", throttle_duration_sec=10)
 
     def _pause(self):
         """The policy is not driving this step (the driver has the robot, or a sensor is lost)."""

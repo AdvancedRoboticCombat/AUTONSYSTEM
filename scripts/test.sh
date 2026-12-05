@@ -5,13 +5,14 @@
 #   scripts/test.sh env          the Python environment (imports, GStreamer, CUDA)
 #   scripts/test.sh deps         .venv is built from the current requirements.lock
 #   scripts/test.sh frontend     dashboard TypeScript type check
+#   scripts/test.sh derived      the numbers the dashboard works out (distance, speeds, ...)
 #   scripts/test.sh dashboard    dashboard backend without camera or ROS: page, WebSocket,
 #                                video credits, OVERRIDE, refused connections
 #   scripts/test.sh pipeline     fake camera -> Kalman -> policy -> /control/channels,
 #                                manual override, and vision-loss stop
 source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
 set +e
-steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend dashboard pipeline)
+steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend derived dashboard pipeline)
 failed=()
 
 run() {   # run <name> <command...>
@@ -50,6 +51,8 @@ for step in "${steps[@]}"; do
             run "dependencies match requirements.lock" scripts/deps.sh check ;;
         frontend)
             run "frontend type check" bash -c "cd nemesis_dashboard && npx tsc --noEmit -p tsconfig.app.json" ;;
+        derived)
+            run "dashboard numbers" env NEMESIS_LOG_DIR="$ROOT/logs" python -m unittest discover -s nemesis_dashboard/tests ;;
         dashboard)
             mkdir -p logs
             run "dashboard backend" env NEMESIS_LOG_DIR="$ROOT/logs" python scripts/tools/dashboard_smoke_test.py ;;
@@ -61,7 +64,7 @@ for step in "${steps[@]}"; do
                 echo; echo "=== autonomy pipeline"; echo "--- FAILED: not built (run scripts/build.sh)"; failed+=("autonomy pipeline")
             fi ;;
         *)
-            die "Unknown step: $step (env, deps, frontend, dashboard, pipeline)" ;;
+            die "Unknown step: $step (env, deps, frontend, derived, dashboard, pipeline)" ;;
     esac
 done
 

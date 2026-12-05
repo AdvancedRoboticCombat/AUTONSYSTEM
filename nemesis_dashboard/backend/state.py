@@ -8,15 +8,6 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from .config import WATCHDOG_TIMEOUT
-
-MOTOR_ALERT_KEYS = (
-    "weapon_motor", "weapon_esc",
-    "arm_motor", "arm_esc",
-    "leftWheel_motor", "leftWheel_esc",
-    "rightWheel_motor", "rightWheel_esc",
-)
-
 
 class FrameStore:
     """The newest frame. Readers sleep until a newer one arrives instead of polling."""
@@ -38,6 +29,11 @@ class FrameStore:
         with self._changed:
             return self._frame, self._ts, self._seq
 
+    def age(self, now: float) -> Optional[float]:
+        """Seconds since the newest frame was grabbed (None: there is none yet)."""
+        with self._changed:
+            return None if self._frame is None else now - self._ts
+
     def wait_newer(self, seq: int, timeout: float) -> Tuple[Optional[np.ndarray], float, int]:
         """The frame after number seq, as soon as it exists. (None, 0.0, seq) if
         none came within timeout seconds."""
@@ -50,73 +46,46 @@ class FrameStore:
 
 
 class DashboardState:
-    """The numbers the page shows. Any thread may update them; the web server
-    sends them on when something changed."""
+    """The numbers the page shows (the shape is src/types/dashboard.ts). Any
+    thread may update them; the web server sends them on when something changed.
+    None means "not known": the page shows a dash.
+
+    The sections after "vision" are filled by Dashboard.refresh() from
+    derived.py before the first page can connect."""
 
     def __init__(self, override: bool):
         self._lock = threading.Lock()
         self._dirty = True
-        # Last time each robot component was heard from on ROS (0 = never)
-        self._last_heard = {key: 0.0 for key in MOTOR_ALERT_KEYS}
         self._data = {
-            "systemHealth": {
-                "vision": {"fps": 0, "captureFps": 0, "latencyMs": 0, "nemConfidence": 0, "oppConfidence": 0, "track": "ok"},
-                "path": {"validity": True},
-            },
-            "imu": {"rotation": 0, "track": 0, "linSpeed": 0},
-            "telemetry": {
-                "driveL": {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-                "driveR": {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-                "arm":    {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-                "weapon": {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-            },
-            "controls": {"vision": [0, 0, 0], "path": [0, 0]},
-            "machineCondition": {"motors": [], "wheels": []},
-            "calculations": {
-                "WheelSlip": {"odometrySpeed": 0, "absVelDiff": 0},
-                "weapon": {"kineticEnergy": 0, "kineticETransfer": 0},
-            },
-            # True = that component has gone silent
-            "motorAlerts": {key: False for key in MOTOR_ALERT_KEYS},
             # True = manual (driver) control, False = autonomous. Mirrors /nemesis/override.
             "override": override,
+            "vision": {"fps": None, "captureFps": None, "latencyMs": None, "inferMs": None,
+                       "nemConfidence": 0, "oppConfidence": 0},
         }
 
     def update(self, *path: str, **values):
-        """update("systemHealth", "vision", fps=60.0) sets fields of one section;
+        """update("vision", fps=60.0) sets fields of one section;
         update(override=True) sets top-level ones."""
         with self._lock:
             section = self._data
             for key in path:
                 section = section[key]
             for key, value in values.items():
-                if section.get(key) != value:
+                if key not in section or section[key] != value:
                     section[key] = value
                     self._dirty = True
 
-    def heard(self, component: str, now: float):
-        """A ROS message from that component arrived at Unix time now."""
+    def vision(self, key: str):
         with self._lock:
-            self._last_heard[component] = now
-
-    def refresh_alerts(self, now: float):
-        """Flag the components that have been silent for WATCHDOG_TIMEOUT seconds."""
-        with self._lock:
-            alerts = self._data["motorAlerts"]
-            for key, last in self._last_heard.items():
-                silent = (now - last) > WATCHDOG_TIMEOUT
-                if alerts[key] != silent:
-                    alerts[key] = silent
-                    self._dirty = True
+            return self._data["vision"][key]
 
     def capture_fps(self) -> float:
-        with self._lock:
-            return self._data["systemHealth"]["vision"]["captureFps"]
+        return self.vision("captureFps") or 0.0
 
     def to_json(self) -> str:
         """The whole state, as the message the page expects."""
         with self._lock:
-            return json.dumps({"type": "state", "data": self._data})
+            return json.dumps({"type": "state", "data": self._data}, allow_nan=False)
 
     def changed_json(self) -> Optional[str]:
         """to_json(), or None when nothing changed since the last call of this."""
@@ -124,4 +93,4 @@ class DashboardState:
             if not self._dirty:
                 return None
             self._dirty = False
-            return json.dumps({"type": "state", "data": self._data})
+            return json.dumps({"type": "state", "data": self._data}, allow_nan=False)
