@@ -11,6 +11,7 @@ Every loop takes the Dashboard (app.py) and ends when app.stop is set.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,7 @@ import numpy as np
 
 from utils.geometry import adjust_center
 
+from . import derived
 from .config import STATUS_PRINT_S
 from .tracker import DualTracker
 
@@ -61,7 +63,7 @@ def capture_loop(app: "Dashboard"):
             frame_count += 1
             if frame_count >= 30:
                 elapsed = time.perf_counter() - fps_timer
-                app.state.update("systemHealth", "vision", captureFps=round(frame_count / elapsed, 1))
+                app.state.update("vision", captureFps=round(frame_count / elapsed, 1))
                 frame_count = 0
                 fps_timer = time.perf_counter()
 
@@ -82,7 +84,7 @@ def fight_video_loop(app: "Dashboard", run: int):
         log.error("❌ Could not open fight video: %s", path)
         return
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    app.state.update("systemHealth", "vision", captureFps=round(fps, 1))
+    app.state.update("vision", captureFps=round(fps, 1))
     log.info("▶ Fight video: %s (%.0f FPS)", path, fps)
 
     start = time.perf_counter()
@@ -98,6 +100,8 @@ def fight_video_loop(app: "Dashboard", run: int):
         app.frames.put(frame, time.perf_counter())
         if app.recorder:
             app.recorder.add(frame, time.time(), fps)
+        if frame_no % 30 == 0:  # the page shows 0 after a stall until the rate is said again
+            app.state.update("vision", captureFps=round(fps, 1))
         frame_no += 1
     cap.release()
 
@@ -139,6 +143,25 @@ def stream_loop(app: "Dashboard"):
             app.server.publish_frame(buf.tobytes())
 
 
+def mapping_view(app: "Dashboard", homography):
+    """How the floor mapping's axes sit on the picture (None without one)."""
+    if homography.inv_matrix is None:
+        return None
+    cfg = app.config
+    unit = homography.unit_ft
+    centre = (0.0, 0.0) if homography.origin == "center" else (
+        cfg.arena_width_ft / 2 / unit, cfg.arena_height_ft / 2 / unit)
+    return derived.view_axes(homography.inv_matrix, centre)
+
+
+def arena_feet(app: "Dashboard", homography, pos):
+    """A position in HOMOG_DEST units as feet from the arena corner (None stays None)."""
+    if pos is None:
+        return None
+    cfg = app.config
+    return derived.to_feet(pos, homography.unit_ft, homography.origin, cfg.arena_width_ft, cfg.arena_height_ft)
+
+
 def vision_loop(app: "Dashboard"):
     cfg = app.config
     period = 1.0 / float(cfg.vision_fps) if cfg.vision_fps > 0 else 0.0
@@ -149,6 +172,8 @@ def vision_loop(app: "Dashboard"):
     vision_fps_timer = time.perf_counter()
     skipped_frames = 0  # frames produced by the capture loop but never seen by the detector
     latency_acc = 0.0   # accumulated capture→output latency over current batch
+    infer_acc = 0.0     # accumulated detector time over current batch
+    mapped = None       # the floor mapping app.combat was last told about
     last_status_print = 0.0
     last_error_print = 0.0
 
@@ -168,8 +193,12 @@ def vision_loop(app: "Dashboard"):
         # ── Run pluggable detector, collect raw detections ─────────────
         current_detector = app.detector  # read once: the fight-video button can swap it
         homography = app.homography      # likewise
+        if homography is not mapped:     # calibrated, or the fight video's mapping
+            app.combat.set_view(mapping_view(app, homography))
+            mapped = homography
         if current_detector is None:     # the fight model failed to load
             continue
+        infer_start = time.perf_counter()
         try:
             detections = current_detector.detect(frame)
         except Exception:
@@ -180,6 +209,7 @@ def vision_loop(app: "Dashboard"):
                 log.exception("❌ Detector failed on a frame")
             continue
 
+        infer_acc += (time.perf_counter() - infer_start) * 1000
         raw_detections = []  # each: {pixel, conf, seg, cls}
         for det in detections:
             x1, y1, x2, y2 = det.bbox
@@ -288,9 +318,14 @@ def vision_loop(app: "Dashboard"):
         if opp_h is not None:
             app.ros.publish_centroid("opponent", opp_h[0], opp_h[1], coasting=not opp_seen)
 
-        # Confidences for the page (after the swap, so labels match)
+        # For the page's numbers (after the swap, so labels match). A confidence
+        # exists only for a robot the detector found in this frame.
+        nem_ft = arena_feet(app, homography, nem_h)
+        opp_ft = arena_feet(app, homography, opp_h)
+        app.combat.update(frame_ts, {"nemesis": (nem_ft, nem_conf is not None),
+                                     "opponent": (opp_ft, opp_conf is not None)})
         app.state.update(
-            "systemHealth", "vision",
+            "vision",
             nemConfidence=round(nem_conf * 100, 1) if nem_conf is not None else 0,
             oppConfidence=round(opp_conf * 100, 1) if opp_conf is not None else 0,
         )
@@ -307,6 +342,9 @@ def vision_loop(app: "Dashboard"):
             "nemesisSegment": nem_seg,
             "opponentSegment": opp_seg,
             "invHomog": homography.inv_matrix.flatten().tolist() if homography.inv_matrix is not None else None,
+            "nemesisConf": nem_conf,        # None: not found in this frame (coasting, if positioned)
+            "opponentConf": opp_conf,
+            "distanceFt": derived.number(math.dist(nem_ft, opp_ft), 1) if nem_ft and opp_ft else None,
             "ts": t0,
         })
 
@@ -316,8 +354,9 @@ def vision_loop(app: "Dashboard"):
             now = time.perf_counter()
             vision_fps = vision_frame_count / (now - vision_fps_timer)
             avg_latency = latency_acc / vision_frame_count
-            # latencyMs: frame grabbed -> positions published
-            app.state.update("systemHealth", "vision", fps=round(vision_fps, 1), latencyMs=round(avg_latency, 1))
+            # latencyMs: frame grabbed -> positions published; inferMs: the detector alone
+            app.state.update("vision", fps=round(vision_fps, 1), latencyMs=round(avg_latency, 1),
+                             inferMs=round(infer_acc / vision_frame_count, 1))
             # One status line every few seconds instead of one per batch of frames
             if now - last_status_print >= STATUS_PRINT_S:
                 last_status_print = now
@@ -327,6 +366,7 @@ def vision_loop(app: "Dashboard"):
             vision_fps_timer = now
             skipped_frames = 0
             latency_acc = 0.0
+            infer_acc = 0.0
 
         elapsed = time.perf_counter() - t0
         sleep_for = period - elapsed

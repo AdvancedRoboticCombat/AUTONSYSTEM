@@ -2,32 +2,35 @@ import { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 interface DashboardPanelProps {
-  title: string;
   /** short index shown in the red chip before the title, e.g. "01" */
-  tag?: string;
+  tag: string;
+  title: string;
+  /** drawn instead of the title text (the title stays the panel's name) */
+  mark?: ReactNode;
+  /** sits in the middle of the header, between two rules */
+  center?: ReactNode;
   /** small readout at the right end of the header */
   aside?: ReactNode;
   children: ReactNode;
   className?: string;
 }
 
-export function DashboardPanel({ title, tag, aside, children, className }: DashboardPanelProps) {
+export function DashboardPanel({ tag, title, mark, center, aside, children, className }: DashboardPanelProps) {
   return (
-    <div className={cn('panel-wrap h-full', className)}>
-      <div className="panel h-full">
-        <div className="panel-body h-full px-3 pt-2.5 pb-3 flex flex-col overflow-hidden">
-          <div className="scanline" />
-          <div className="relative z-10 flex items-center gap-2 mb-2 flex-shrink-0">
-            {tag && <span className="panel-tag">{tag}</span>}
-            <h2 className="panel-header text-[13px] whitespace-nowrap">{title}</h2>
-            <span className="panel-rule" />
-            {aside && <span className="label !text-[11px] whitespace-nowrap pr-3">{aside}</span>}
-          </div>
-          <div className="flex-1 relative z-10 overflow-auto min-h-0">
-            {children}
-          </div>
-        </div>
+    <section className={cn('panel', className)} aria-label={title}>
+      <div className="panel-frame" aria-hidden="true">
+        <div className="panel-border" />
+        <div className="panel-fill" />
       </div>
-    </div>
+      <header className="panel-head">
+        <span className="panel-tag">{tag}</span>
+        {mark ?? <h2 className="panel-title">{title}</h2>}
+        <span className="panel-rule" />
+        {center}
+        {center && <span className="panel-rule panel-rule-reverse" />}
+        {aside && <span className="panel-aside">{aside}</span>}
+      </header>
+      <div className="panel-content">{children}</div>
+    </section>
   );
 }

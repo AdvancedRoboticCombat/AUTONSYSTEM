@@ -27,9 +27,14 @@ class Homography:
         homog_dest_3d: arena-space destination points for the 3D-pose variant.
         center_height: robot center height used by the 3D-pose variant.
         calibration_path: path to the saved camera intrinsics ``.npz``.
+        unit_ft: feet per unit of ``homog_dest`` (for the numbers on the page).
+        origin: where its (0, 0) is, "corner" or "center" of the arena.
     """
 
-    def __init__(self, homog_dest, homog_dest_3d, center_height, calibration_path=_DEFAULT_CALIBRATION_PATH):
+    def __init__(self, homog_dest, homog_dest_3d, center_height, calibration_path=_DEFAULT_CALIBRATION_PATH,
+                 unit_ft=1.0, origin="corner"):
+        self.unit_ft = unit_ft
+        self.origin = origin
         self.homog_dest = np.asarray(homog_dest, dtype=np.float32)
         self.homog_dest_3d = np.asarray(homog_dest_3d, dtype=np.float32)
         self.center_height = center_height

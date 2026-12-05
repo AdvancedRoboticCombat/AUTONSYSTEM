@@ -1,7 +1,10 @@
 // The page's one connection to the backend: a WebSocket on the same address
 // the page came from (/ws), reconnecting on its own. The message formats are
-// described at the top of backend/server.py.
+// described at the top of backend/server.py. Opened as /?demo the page talks to
+// made-up data instead (lib/demo.ts) and never to a backend.
 import type { DashboardState } from "@/types/dashboard";
+import { Emitter } from "@/lib/emitter";
+import { DemoLink } from "@/lib/demo";
 
 export type Vec2 = { x: number; y: number };
 export type Centroid = { cx: number; cy: number };
@@ -17,6 +20,9 @@ export type VisionMessage = {
   nemesisSegment: SegmentPolygon | null;
   opponentSegment: SegmentPolygon | null;
   invHomog: number[] | null; // flat 9-element row-major 3×3 inverse homography (arena→pixel)
+  nemesisConf?: number | null; // 0..1; null: not found in this frame
+  opponentConf?: number | null;
+  distanceFt?: number | null; // between the two robots, with a floor mapping
   ts?: number;
 };
 
@@ -26,7 +32,7 @@ export type ClientMessage =
   | { type: "action"; key: "swap_btn_pressed" | "fight_video_btn_pressed" }
   | { type: "canvas-click"; x: number; y: number };
 
-type Events = {
+export type Events = {
   open: void;
   close: void;
   state: DashboardState;
@@ -35,44 +41,29 @@ type Events = {
   frame: ArrayBuffer; // one JPEG; answer with send({ type: "ready" }) once it is shown
 };
 
-type Listener<K extends keyof Events> = (data: Events[K]) => void;
+export interface DashboardLink {
+  readonly connected: boolean;
+  on<K extends keyof Events>(event: K, listener: (data: Events[K]) => void): () => void;
+  /** Dropped when not connected: every message is a fresh request. */
+  send(message: ClientMessage): void;
+}
 
 const RETRY_MS = [250, 500, 1000, 2000];
 
-class Link {
+class Link extends Emitter<Events> implements DashboardLink {
   connected = false;
   private ws: WebSocket | null = null;
   private retries = 0;
-  private listeners: { [K in keyof Events]: Set<Listener<K>> } = {
-    open: new Set(),
-    close: new Set(),
-    state: new Set(),
-    vision: new Set(),
-    arc: new Set(),
-    frame: new Set(),
-  };
 
   constructor() {
+    super();
     this.connect();
   }
 
-  /** Subscribe; returns the unsubscribe function. */
-  on<K extends keyof Events>(event: K, listener: Listener<K>): () => void {
-    this.listeners[event].add(listener);
-    return () => {
-      this.listeners[event].delete(listener);
-    };
-  }
-
-  /** Dropped when not connected: every message is a fresh request. */
   send(message: ClientMessage) {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(message));
     }
-  }
-
-  private emit<K extends keyof Events>(event: K, data: Events[K]) {
-    for (const listener of this.listeners[event]) listener(data);
   }
 
   private connect() {
@@ -114,4 +105,8 @@ class Link {
   }
 }
 
-export const link = new Link();
+const demoParam = new URLSearchParams(window.location.search).get("demo");
+/** True when the page shows made-up data (/?demo, or /?demo=still to hold it still). */
+export const demo = demoParam !== null;
+
+export const link: DashboardLink = demo ? new DemoLink(demoParam === "still") : new Link();
