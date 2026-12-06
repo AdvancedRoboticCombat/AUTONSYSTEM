@@ -10,10 +10,11 @@
 #                  the band along the y = 0 wall and the three wall blocks become keep-out boxes.
 #                  The arena points in the dashboard must be oriented to match (band on y = 0).
 # [width, height]  a plain rectangular floor of that size, origin at one corner, nothing on it.
+#                  CLI override: --floor WxH (e.g. --floor 20x16), which also adapts margin_ft and min_share.
 arena: battlebox
 # More places the robot's centre must stay margin_ft away from, each [x0, y0, x1, y1]:
 # kill saws and anything else on the real floor that the simulator's arena does not have.
-keep_out: []
+keep_out: [[2, 0, 12, 2], [14, 0, 16, 2], [18, 0, 46, 2], [2, 2, 10, 4], [12, 2, 48, 4], [2, 4, 46, 6], [2, 6, 22, 8], [34, 6, 48, 8], [2, 8, 22, 10], [36, 8, 48, 14], [0, 10, 14, 12], [0, 12, 4, 14], [2, 14, 4, 42], [36, 14, 46, 26], [36, 26, 46, 30], [34, 30, 48, 34], [38, 34, 48, 40], [34, 40, 48, 42], [2, 42, 48, 44], [2, 44, 18, 46]]
 # The robot's CENTRE keeps this far from every wall and keep-out box: checked before a
 # maneuver starts (its whole reach) and all the time it runs (abort). The body's corners
 # are 2 ft from its centre, and a robot at speed needs room to stop after an abort.
@@ -24,11 +25,12 @@ margin_ft: 5.0
 stop_s: 0.4
 
 # ── Sensors ───────────────────────────────────────────────────────────────
-stale_s: 0.5                 # stop when our position, the IMU or the override switch is older than this
-initial_heading_deg: 0.0     # the way the robot faces when the pilot first gets it, counter-clockwise
-                             # from +x (test_pilot.py --heading overrides it)
-yaw_source: orientation      # as in saw_policy.yaml: "orientation" (the IMU's fused yaw) or "gyro"
-gyro_sign: 1.0               # -1.0 if the IMU reads clockwise as positive
+stale_s: 0.5                 # stop when our position or the override switch is older than this
+imu_stale_s: 1.0             # stop when /nemesis/imu is older than this (tolerates 22 Hz LoRa jitter)
+initial_heading_deg: 180.0   # middle of BattleBox facing right side of rotated-180 camera picture (-x = 180 deg CCW from +x;
+                             # test_pilot.py --heading overrides it)
+yaw_source: orientation      # VERIFIED 2026-12-05: quat (+88.7 deg) == gyro (+89.2 deg), 0.5 deg diff
+gyro_sign: 1.0               # VERIFIED 2026-12-05: 90 deg CCW turn -> +89.2 deg @ 22.1 Hz, 0 drops
 
 # ── Mixer ─────────────────────────────────────────────────────────────────
 half_track_ft: 1.48          # keep equal to half_track_ft in nemesis_policy_engine/config/saw_policy.yaml
@@ -38,10 +40,10 @@ still_ft: 0.3                # "standing still": moved less than this over the l
 still_rps: 0.15              # ... and turning slower than this (IMU; not checked with --no-imu)
 settle_s: 3.0                # a maneuver starts after everything has been right for this long:
                              # the driver's time to take the robot (override) and move it first
-min_share: 1.0               # how far a maneuver's level may be lowered to make it fit the floor, as a
-                             # share of what it asks. 1.0: never, the pilot waits for the driver to make
-                             # room (a full-throttle step stays a full-throttle step). On a small floor
-                             # set e.g. 0.3. The hold is always shortened first.
+min_share: 0.5               # how far a maneuver's level may be lowered to make it fit the floor, as a
+                             # share of what it asks (0.5 allows quick/small sessions to fit inside painted
+                             # BattleBox keep-out walls with margin_ft=5.0; pass --min-share 1.0 to forbid scaling).
+v_cap_ft: 0.0                # 0 = use simulator top speed (22.2 ft/s) for pre-check reach; set e.g. 16.0 if known slower
 brake_s: 1.0                 # after an abort the treads are held at zero this long, then nothing is sent
 tries: 2                     # an aborted maneuver is played again from the start, this many times in all
 give_up_s: 0.0               # skip a maneuver that could not start for this long with the driver's hands

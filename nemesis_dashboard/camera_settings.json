@@ -1,0 +1,21 @@
+{
+  "CameraIP": "169.254.211.44",
+  "Orientation": "Rotate 180",
+  "AcquisitionFrameRate": 95.9693,
+  "ExposureTime": 7048.0,
+  "Gain": 12.9,
+  "Gamma": 0.549927,
+  "BinningHorizontal": 1,
+  "BinningVertical": 1,
+  "Width": 2448,
+  "Height": 1258,
+  "OffsetX": 0,
+  "OffsetY": 0,
+  "DeviceLinkThroughputLimit": 312500151,
+  "VisionFPS": 0.0,
+  "YOLOSize": 1280,
+  "StreamFPS": 30.0,
+  "StreamWidth": 1280,
+  "JPEGQuality": 40,
+  "PixelFormat": "BayerRG8"
+}

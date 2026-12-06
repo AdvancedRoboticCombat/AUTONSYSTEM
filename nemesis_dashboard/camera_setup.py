@@ -6,7 +6,9 @@
                                             overlay, photos, video, calibration
 """
 
+import ctypes
 import ipaddress
+import json
 import math
 import os
 from pathlib import Path
@@ -25,6 +27,15 @@ from fractions import Fraction
 import webbrowser
 import urllib.request
 
+if sys.platform.startswith("linux"):
+    # Load libgcc_s globally before GStreamer/gi pulls in libunwind.so.8;
+    # otherwise libunwind's _Unwind_Resume interposes libgcc_s and segfaults
+    # when FastDDS (rclpy) unwinds C++ exceptions during node startup.
+    try:
+        ctypes.CDLL("libgcc_s.so.1", mode=ctypes.RTLD_GLOBAL)
+    except OSError:
+        pass
+
 import cv2
 import numpy as np
 import gi
@@ -37,6 +48,7 @@ from PIL import Image, ImageTk
 
 ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
+SETTINGS_FILE = ROOT / "camera_settings.json"
 
 import main as backend_main
 import vision
@@ -47,25 +59,33 @@ from utils.camera_intrinsics import compute_intrinsics, DEFAULT_OUTPUT_NPZ
 
 # key, label, default, initial slider min/max, increment, integer
 CAMERA = [
-    ("AcquisitionFrameRate", "Camera FPS", 70, 1, 240, 1, False),
-    ("Gamma", "Gamma", 0.4, 0.1, 4, 0.05, False),
+    ("AcquisitionFrameRate", "Camera FPS", 96, 1, 240, 1, False),
+    ("ExposureTime", "Exposure (microseconds)", 7048, 100, 50000, 100, False),
+    ("Gain", "Gain (dB)", 12.9, 0.0, 24.0, 0.5, False),
+    ("Gamma", "Gamma", 0.55, 0.1, 4, 0.05, False),
     ("BinningHorizontal", "Horizontal binning", 1, 1, 4, 1, True),
     ("BinningVertical", "Vertical binning", 1, 1, 4, 1, True),
-    ("Width", "Width (pixels)", 1920, 64, 4096, 1, True),
-    ("Height", "Height (pixels)", 1440, 64, 4096, 1, True),
-    ("OffsetX", "X offset (pixels)", 256, 0, 4096, 1, True),
-    ("OffsetY", "Y offset (pixels)", 304, 0, 4096, 1, True),
+    ("Width", "Width (pixels)", 2448, 64, 4096, 1, True),
+    ("Height", "Height (pixels)", 1258, 64, 4096, 1, True),
+    ("OffsetX", "X offset (pixels)", 0, 0, 4096, 1, True),
+    ("OffsetY", "Y offset (pixels)", 0, 0, 4096, 1, True),
     (
         "DeviceLinkThroughputLimit",
         "Throughput limit (bytes/s)",
-        312500000,
+        312500151,
         1000000,
         1000000000,
         1000000,
         True,
     ),
-    ("ExposureTime", "Exposure (microseconds)", 8000, 100, 100000, 100, False),
 ]
+
+# Keep sliders usable even when hardware max is huge (e.g. 30 s exposure / 48 dB gain);
+# users can still type higher values in the spinbox up to the hardware limit.
+SLIDER_MAX = {
+    "ExposureTime": 50000.0,
+    "Gain": 24.0,
+}
 
 SOFTWARE = [
     ("VisionFPS", "YOLO FPS limit (0 = unlimited)", 0, 0, 240, 1, False),
@@ -116,6 +136,57 @@ def arv(address, *items):
     return result.stdout
 
 
+PIXEL_FORMAT_CAPS = {
+    "Mono8": ("video/x-raw,format=GRAY8", False),
+    "BayerRG8": ("video/x-bayer,format=rggb", True),
+    "BayerBG8": ("video/x-bayer,format=bggr", True),
+    "BayerGR8": ("video/x-bayer,format=grbg", True),
+    "BayerGB8": ("video/x-bayer,format=gbrg", True),
+    "RGB8": ("video/x-raw,format=RGB", False),
+    "BGR8": ("video/x-raw,format=BGR", False),
+}
+
+
+def detect_camera_ip(default="169.254.211.45"):
+    """Return the first GigE camera IP found by arv-tool-0.8, or default."""
+    try:
+        result = subprocess.run(
+            ["arv-tool-0.8"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return default
+
+    match = re.search(r"\((\d{1,3}(?:\.\d{1,3}){3})\)", result.stdout)
+    if match:
+        try:
+            return str(ipaddress.IPv4Address(match[1]))
+        except ValueError:
+            pass
+    return default
+
+
+def clamp_feature(value, bounds, integer=False):
+    """Clamp value to a camera feature's (low, high, inc) bounds."""
+    low, high, inc = bounds
+    clamped = min(max(value, low), high)
+    if inc and inc > 0:
+        steps = math.floor((clamped - low) / inc + 1e-9)
+        clamped = min(low + steps * inc, high)
+    return int(round(clamped)) if integer else clamped
+
+
+def read_pixel_format(address):
+    output = arv(address, "PixelFormat")
+    for line in output.splitlines():
+        match = re.match(r"^\s*PixelFormat\s*=\s*(\S+)", line)
+        if match:
+            return match[1]
+    raise RuntimeError("Could not read PixelFormat from camera.")
+
+
 def read_features(address, keys):
     output = arv(address, *keys)
     values, ranges = {}, {}
@@ -158,16 +229,31 @@ def configure_camera(config, reset):
         address,
         "GammaEnable=1",
         "ExposureAuto=Off",
+        "GainAuto=Off",
         "OffsetX=0",
         "OffsetY=0",
     )
 
-    _, limits = read_features(address, ["Width", "Height"])
+    pixel_format = read_pixel_format(address)
+    if pixel_format not in PIXEL_FORMAT_CAPS:
+        raise RuntimeError(
+            f"Unsupported camera PixelFormat: {pixel_format} "
+            f"(supported: {', '.join(PIXEL_FORMAT_CAPS)})"
+        )
+    config["PixelFormat"] = pixel_format
+
+    _, limits = read_features(
+        address, ["Width", "Height", "BinningHorizontal", "BinningVertical"]
+    )
 
     if not all(key in limits for key in ("Width", "Height")):
         raise RuntimeError(
             "Cannot determine the camera's minimum image dimensions."
         )
+
+    for key in ("BinningHorizontal", "BinningVertical"):
+        if key in limits:
+            config[key] = clamp_feature(config[key], limits[key], integer=True)
 
     # Shrink the ROI before changing binning, then set the final ROI.
     arv(
@@ -181,21 +267,76 @@ def configure_camera(config, reset):
         "BinningVertical=" + str(config["BinningVertical"]),
     )
 
+    # Re-read Width/Height limits after binning, clamp, and apply.
+    _, size_limits = read_features(address, ["Width", "Height"])
+    for key in ("Width", "Height"):
+        if key in size_limits:
+            config[key] = clamp_feature(config[key], size_limits[key], integer=True)
     arv(
         address,
-        *[
-            key + "=" + str(config[key])
-            for key in (
-                "Width",
-                "Height",
-                "OffsetX",
-                "OffsetY",
-                "DeviceLinkThroughputLimit",
-                "ExposureTime",
-                "Gamma",
-                "AcquisitionFrameRate",
+        "Width=" + str(config["Width"]),
+        "Height=" + str(config["Height"]),
+    )
+
+    # Re-read OffsetX/OffsetY limits for the chosen ROI, clamp, and apply.
+    _, offset_limits = read_features(address, ["OffsetX", "OffsetY"])
+    for key in ("OffsetX", "OffsetY"):
+        if key in offset_limits:
+            config[key] = clamp_feature(
+                config[key], offset_limits[key], integer=True
             )
-        ],
+    arv(
+        address,
+        "OffsetX=" + str(config["OffsetX"]),
+        "OffsetY=" + str(config["OffsetY"]),
+    )
+
+    # Clamp and apply throughput, exposure, gain, and gamma before frame rate
+    # (since they determine the camera's achievable frame-rate range).
+    _, img_limits = read_features(
+        address, ["DeviceLinkThroughputLimit", "ExposureTime", "Gain", "Gamma"]
+    )
+    if "DeviceLinkThroughputLimit" in img_limits:
+        config["DeviceLinkThroughputLimit"] = clamp_feature(
+            config["DeviceLinkThroughputLimit"],
+            img_limits["DeviceLinkThroughputLimit"],
+            integer=True,
+        )
+    if "ExposureTime" in img_limits:
+        config["ExposureTime"] = clamp_feature(
+            config["ExposureTime"], img_limits["ExposureTime"], integer=False
+        )
+    if "Gain" in img_limits:
+        config["Gain"] = clamp_feature(
+            config["Gain"], img_limits["Gain"], integer=False
+        )
+    if "Gamma" in img_limits:
+        config["Gamma"] = clamp_feature(
+            config["Gamma"], img_limits["Gamma"], integer=False
+        )
+    arv(
+        address,
+        "DeviceLinkThroughputLimit=" + str(config["DeviceLinkThroughputLimit"]),
+        "ExposureTime=" + str(config["ExposureTime"]),
+        "Gain=" + str(config["Gain"]),
+        "Gamma=" + str(config["Gamma"]),
+    )
+
+    # Enable manual frame rate if supported, then clamp and apply FPS.
+    try:
+        arv(address, "AcquisitionFrameRateEnable=1")
+    except RuntimeError:
+        pass
+    _, fps_limits = read_features(address, ["AcquisitionFrameRate"])
+    if "AcquisitionFrameRate" in fps_limits:
+        config["AcquisitionFrameRate"] = clamp_feature(
+            config["AcquisitionFrameRate"],
+            fps_limits["AcquisitionFrameRate"],
+            integer=False,
+        )
+    arv(
+        address,
+        "AcquisitionFrameRate=" + str(config["AcquisitionFrameRate"]),
     )
 
     values, limits = read_features(
@@ -212,6 +353,12 @@ def pipeline(config):
     rate = Fraction(
         str(config["AcquisitionFrameRate"])
     ).limit_denominator(10000)
+
+    pixel_format = config.get("PixelFormat", "BayerRG8")
+    caps_prefix, needs_bayer = PIXEL_FORMAT_CAPS.get(
+        pixel_format, ("video/x-bayer,format=rggb", True)
+    )
+    debayer = "bayer2rgb ! " if needs_bayer else ""
 
     features = " ".join(
         [
@@ -232,16 +379,17 @@ def pipeline(config):
         "offset-y=" + str(config["OffsetY"]) + " "
         "exposure-auto=off exposure="
         + str(config["ExposureTime"]) + " "
+        "gain-auto=off gain="
+        + str(config["Gain"]) + " "
         'features="' + features + '" ! '
-        "video/x-bayer,format=rggb,width="
+        + caps_prefix + ",width="
         + str(config["Width"])
         + ",height=" + str(config["Height"])
         + ",framerate="
         + str(rate.numerator) + "/" + str(rate.denominator) + " ! "
-        "bayer2rgb ! videoconvert ! "
+        "queue max-size-buffers=1 leaky=downstream ! "
+        + debayer + "videoconvert n-threads=4 ! "
         "videoflip method=" + ORIENTATIONS[config.get("Orientation", "Normal")] + " ! "
-        "video/x-raw,format=BGR ! "
-        "glupload ! glcolorconvert ! gldownload ! "
         "video/x-raw,format=BGR ! "
         "appsink name=opencvsink max-buffers=1 drop=true sync=false"
     )
@@ -421,6 +569,8 @@ class Preview:
                         model_path=backend_config.resolve(backend_config.VISION_MODEL_PATH),
                         mode=backend_config.VISION_MODE,
                         imgsz=self.config["YOLOSize"],
+                        conf=backend_config.VISION_CONF,
+                        use_tensorrt=backend_config.YOLO_USE_TENSORRT,
                     )
                     # Get a fresh frame after loading the model.
                     continue
@@ -494,16 +644,21 @@ class Preview:
         if frame is None:
             raise RuntimeError("No frame available.")
 
-        writer = cv2.VideoWriter(
-            str(path),
-            cv2.VideoWriter_fourcc(*"MJPG"),
-            30,
-            (frame.shape[1], frame.shape[0]),
+        h, w = frame.shape[:2]
+        size = (w // 2 * 2, h // 2 * 2)
+        ffmpeg = subprocess.Popen(
+            [
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "rawvideo", "-pix_fmt", "bgr24",
+                "-s", f"{size[0]}x{size[1]}", "-framerate", "30",
+                "-i", "-",
+                "-c:v", "libx264", "-preset", "ultrafast",
+                "-crf", "20", "-bf", "0", "-pix_fmt", "yuv420p",
+                str(path),
+            ],
+            stdin=subprocess.PIPE,
+            start_new_session=True,
         )
-
-        if not writer.isOpened():
-            writer.release()
-            raise RuntimeError("Cannot open MJPEG video writer.")
 
         self.record_stop = threading.Event()
 
@@ -515,7 +670,11 @@ class Preview:
                     frame, _, _ = self.snapshot()
 
                     if frame is not None:
-                        writer.write(frame)
+                        if (frame.shape[1], frame.shape[0]) != size:
+                            frame = cv2.resize(
+                                frame, size, interpolation=cv2.INTER_AREA
+                            )
+                        ffmpeg.stdin.write(frame.tobytes())
 
                     deadline += 1 / 30
 
@@ -532,7 +691,11 @@ class Preview:
             except Exception as error:
                 self.error = "Recording: " + str(error)
             finally:
-                writer.release()
+                try:
+                    ffmpeg.stdin.close()
+                except OSError:
+                    pass
+                ffmpeg.wait(timeout=10)
 
         self.record_thread = threading.Thread(
             target=record, daemon=True
@@ -569,9 +732,10 @@ class Preview:
 
 
 class Setup:
-    def __init__(self, root, preview_only=False):
+    def __init__(self, root, preview_only=False, record_dir=None):
         self.root = root
         self.preview_only = preview_only
+        self.record_dir = Path(record_dir) if record_dir else None
         self.engine = None
         self.applied = self.result = None
         self.reset_address = None
@@ -586,8 +750,8 @@ class Setup:
             value="Connect the camera, then click Connect / Apply."
         )
         self.stats = tk.StringVar(value="Waiting for camera...")
-        self.ip = tk.StringVar(value="169.254.211.45")
-        self.orientation = tk.StringVar(value="Normal")
+        self.ip = tk.StringVar(value=detect_camera_ip())
+        self.orientation = tk.StringVar(value="Rotate 180")
         self.yolo = tk.BooleanVar(value=True)
         self.calibration = tk.BooleanVar(value=False)
 
@@ -655,6 +819,7 @@ class Setup:
 
         self.build_fields(camera_tab, CAMERA, 2)
         self.build_fields(software_tab, SOFTWARE, 0)
+        self.prefill_from_camera()
 
         ttk.Label(
             software_tab,
@@ -842,8 +1007,73 @@ class Setup:
                 columnspan=2, sticky="ew",
             )
 
-            self.sliders[key] = (slider, entry, step)
+            self.sliders[key] = (slider, entry, step, integer)
             self.inputs.extend((entry, slider))
+
+    def prefill_from_camera(self):
+        """Clamp initial camera slider values to the detected camera's limits (read-only)."""
+        address = self.ip.get().strip()
+        try:
+            ipaddress.IPv4Address(address)
+            keys = ["SensorWidth", "SensorHeight"] + [item[0] for item in CAMERA]
+            values, limits = read_features(address, keys)
+        except Exception:
+            return
+
+        sensor_w = int(values["SensorWidth"])
+        sensor_h = int(values["SensorHeight"])
+
+        # Account for default binning when clamping Width/Height/Offsets.
+        default_bin_h = next(d for k, _, d, *_ in CAMERA if k == "BinningHorizontal")
+        default_bin_v = next(d for k, _, d, *_ in CAMERA if k == "BinningVertical")
+        bin_h = clamp_feature(default_bin_h, limits["BinningHorizontal"], integer=True) if "BinningHorizontal" in limits else default_bin_h
+        bin_v = clamp_feature(default_bin_v, limits["BinningVertical"], integer=True) if "BinningVertical" in limits else default_bin_v
+        max_w = max(64, sensor_w // max(1, bin_h))
+        max_h = max(64, sensor_h // max(1, bin_v))
+
+        for key, _, default, _, _, _, integer in CAMERA:
+            if key == "Width":
+                low, _, inc = limits.get("Width", (64, max_w, 4))
+                val = clamp_feature(default, (low, max_w, inc), integer=True)
+            elif key == "Height":
+                low, _, inc = limits.get("Height", (64, max_h, 2))
+                val = clamp_feature(default, (low, max_h, inc), integer=True)
+            elif key == "OffsetX":
+                w = int(self.variables["Width"].get())
+                _, _, inc = limits.get("OffsetX", (0, max_w, 4))
+                val = clamp_feature(default, (0, max(0, max_w - w), inc), integer=True)
+            elif key == "OffsetY":
+                h = int(self.variables["Height"].get())
+                _, _, inc = limits.get("OffsetY", (0, max_h, 2))
+                val = clamp_feature(default, (0, max(0, max_h - h), inc), integer=True)
+            elif key in limits:
+                val = clamp_feature(default, limits[key], integer=integer)
+            else:
+                continue
+
+            if key in limits:
+                low, high, inc = limits[key]
+                if key == "Width":
+                    high = max_w
+                elif key == "Height":
+                    high = max_h
+                self._configure_slider(key, low, high, inc, val)
+
+            self.variables[key].set(val)
+
+    def _configure_slider(self, key, low, high, inc, value):
+        slider, entry, step, integer = self.sliders[key]
+        slider_low = min(low, value)
+        slider_high = max(high, value)
+        if key in SLIDER_MAX:
+            slider_high = max(value, min(high, SLIDER_MAX[key]))
+        # Preserve exact readback values when the camera reports no increment
+        # (e.g. fractional FPS or non-round throughput limits).
+        resolution = inc if inc and inc > 0 else (1 if integer else -1)
+        slider.configure(
+            from_=slider_low, to=slider_high, resolution=resolution
+        )
+        entry.configure(from_=low, to=high, increment=inc or step)
 
     def settings(self):
         config = {
@@ -949,33 +1179,41 @@ class Setup:
                 if key in self.variables:
                     if key in limits:
                         low, high, inc = limits[key]
-                        slider, entry, step = self.sliders[key]
-
-                        # Preserve fractional readback values.
-                        resolution = (
-                            inc if inc and inc > 0 else -1
-                        )
-                        slider.configure(
-                            from_=low,
-                            to=high,
-                            resolution=resolution,
-                        )
-                        entry.configure(
-                            from_=low,
-                            to=high,
-                            increment=inc or step,
-                        )
+                        self._configure_slider(key, low, high, inc, value)
 
                     self.variables[key].set(value)
 
             self.last_error = ""
-            self.record_button.configure(
-                text="Record video (30 FPS)"
-            )
-            self.status.set(
-                "Camera ready. Settings were read back "
-                "from the device."
-            )
+            try:
+                SETTINGS_FILE.write_text(
+                    json.dumps(self.applied, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+            if self.record_dir is not None:
+                try:
+                    self.record_dir.mkdir(parents=True, exist_ok=True)
+                    rec_path = self.record_dir / ("preview_" + stamp() + ".mp4")
+                    self.engine.start_recording(rec_path)
+                    self.record_button.configure(text="Stop recording")
+                    self.status.set(
+                        "Camera ready — auto-recording preview to "
+                        + str(rec_path)
+                    )
+                except Exception as error:
+                    self.record_button.configure(text="Record video (30 FPS)")
+                    self.status.set(
+                        f"Camera ready (auto-recording failed: {error})"
+                    )
+            else:
+                self.record_button.configure(
+                    text="Record video (30 FPS)"
+                )
+                self.status.set(
+                    "Camera ready. Settings were read back "
+                    "from the device."
+                )
 
         self.job(
             work, success,
@@ -1160,7 +1398,7 @@ class Setup:
         directory = (
             ROOT / "saved_camera_recordings" / "videos"
         )
-        path = directory / ("video_" + stamp() + ".avi")
+        path = directory / ("video_" + stamp() + ".mp4")
 
         try:
             _, received, _ = self.engine.snapshot()
@@ -1182,6 +1420,21 @@ class Setup:
         except Exception as error:
             messagebox.showerror("Recording", str(error))
 
+    @staticmethod
+    def _settings_match(current, applied):
+        for key, value in current.items():
+            if key not in applied:
+                return False
+            other = applied[key]
+            if isinstance(value, float) or isinstance(other, float):
+                if not math.isclose(
+                    float(value), float(other), rel_tol=1e-9, abs_tol=1e-9
+                ):
+                    return False
+            elif value != other:
+                return False
+        return True
+
     def finish(self):
         try:
             if self.engine is None or self.applied is None:
@@ -1189,7 +1442,7 @@ class Setup:
                     "Connect / Apply settings first."
                 )
 
-            if self.settings() != self.applied:
+            if not self._settings_match(self.settings(), self.applied):
                 raise RuntimeError(
                     "Settings changed: click Connect / Apply "
                     "before Done."
@@ -1440,8 +1693,16 @@ def main():
             "YOLO model not found: " + model_path
         )
 
+    record_dir = None
+    argv = sys.argv[1:]
+    for i, arg in enumerate(argv):
+        if arg == "--record" and i + 1 < len(argv):
+            record_dir = argv[i + 1]
+        elif arg.startswith("--record="):
+            record_dir = arg.split("=", 1)[1]
+
     root = tk.Tk()
-    app = Setup(root, preview_only)
+    app = Setup(root, preview_only, record_dir=record_dir)
 
     try:
         root.mainloop()

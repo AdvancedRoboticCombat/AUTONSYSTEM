@@ -25,10 +25,12 @@ runs/<name>/ --> analyze.py --> the robot's numbers, a simulator replay of the s
 | `test_pilot.py` | ROS node. Plays a list of maneuvers on `/control/channels`, with the safety rules below |
 | `settings.yaml` | The floor (arena, keep-out boxes, `margin_ft`), the pilot's other limits and the mixer's `half_track_ft`. Check it against the floor before a session |
 | `phantom_opponent.py` | ROS node. Publishes a made-up `/opponent/centroid` so the real `saw_policy_node` can be flown with no enemy in the arena |
-| `recorder.py` | ROS node. Writes one run folder (format below) |
+| `recorder.py` | ROS node. Writes one run folder (format below), with full 3-axis IMU accel & clean SIGTERM/SIGINT flush |
+| `preflight.py` | ROS node. Verifies live `/nemesis/imu` Hz & finite quat, `/nemesis/centroid` Hz & floor bounds, and `/nemesis/override` before driving |
 | `fake_robot.py` | ROS node. Stands in for robot, camera and IMU: turns `/control/channels` into `/nemesis/centroid` and `/nemesis/imu` using the simulator's drive model with numbers you choose. For dry runs and tests |
-| `analyze.py` | Reads a run folder: fits the robot's numbers, replays the commands in the simulator, writes the report |
-| `run.sh` | Starts a session: `--dry` (fake robot, nothing leaves the PC) or the real robot |
+| `analyze.py` | Reads a run folder: fits the robot's numbers (speed, accel, turn rate, alpha, lag, pull, bleed, grip, sign/frame checks), replays commands, writes `summary.json`, `saw_policy_patch.yaml`, `fit.json`, `report.md`, `replay.png` |
+| `run.sh` | Starts a session: `--dry` (fake robot, nothing leaves the PC) or the real robot (`-real`, `--floor WxH`, `--attach`, `--analyze`, preflight) |
+| `self_calibrate.py` | ROS node. Wall-safe YOLO (+ optional `/nemesis/imu`) auto-calibration of Tank/Arcade channel mixer & live dynamics (`tread_calibration.json`) |
 | `runs/` | One folder per session. Not in git |
 
 ## The clock
@@ -48,7 +50,7 @@ can then be lined up by that number alone.
 | `events.csv` | thing that happened | `t, event, maneuver, detail`. Events: `maneuver_start`, `maneuver_end`, `abort`, `override_on`, `override_off`, `waiting`. The override events are every change of `/nemesis/override`, noted by the recorder; the rest come from the pilot. Rows are in order of arrival: sort by `t` |
 | `position.csv` | message on `/nemesis/centroid` | `t, t_stamp, x_ft, y_ft, coasting` (`t` = when it arrived, `t_stamp` = the message's own stamp, `coasting` = 1 when the tracker was extrapolating) |
 | `opponent.csv` | message on `/opponent/centroid` | same columns (empty when there is none) |
-| `imu.csv` | message on `/nemesis/imu` | `t, t_stamp, yaw_rad, gyro_z, accel_x, accel_y` |
+| `imu.csv` | message on `/nemesis/imu` | `t, t_stamp, yaw_rad, gyro_z, accel_x, accel_y, accel_z` |
 | `video.mp4`, `frames.csv` | camera frame | `frame, t` (when the frame was grabbed). Written by the dashboard backend when it is started with `--record DIR`; absent in a dry run |
 | `logs/` | | What each program printed. `test_pilot.log` says in words what the pilot did and what it waited for |
 
@@ -169,11 +171,15 @@ turning); it is still played and recorded on video.
   the same commands in the simulator and shows where the two paths part.
 
 ```sh
-SIM2REAL/run.sh --dry                     # rehearsal: fake robot, nothing leaves the PC (also --dry --policy, --dry --no-imu)
-SIM2REAL/run.sh --dry --fake "--plant v_max=0.7 tau=0.15 --obs-lag 0.12"    # a fake robot with other numbers
-SIM2REAL/run.sh                           # the real robot; asks before it starts anything. Not yet run on hardware
-SIM2REAL/run.sh --no-imu --heading 90     # the real robot without the IMU, set down facing +y
-SIM2REAL/run.sh --help                    # every option
+SIM2REAL/run.sh --dry                                                        # rehearsal: fake robot + preflight + pilot
+SIM2REAL/run.sh --dry --maneuvers quick --fake "--plant v_max=14.0 yaw_gain=6.5 tau=0.45 --imu-hz 22.2"
+SIM2REAL/run.sh --dry --floor 20x16 --maneuvers small                        # rehearsal on a smaller shop floor
+SIM2REAL/run.sh -real --floor 20x16 --maneuvers quick                        # real robot on a 20x16 ft shop floor (auto-adapts margin & min_share)
+SIM2REAL/run.sh -real --attach --floor 20x16 --maneuvers quick               # real robot: attach to an already-running autonomy + dashboard stack
+SIM2REAL/run.sh -real --no-imu --heading 90                                  # real robot without the IMU, set down facing +y
+SIM2REAL/run.sh --help                                                       # every option
+.venv/bin/python SIM2REAL/preflight.py --floor 20x16                         # standalone live sensor preflight check
+.venv/bin/python SIM2REAL/analyze.py SIM2REAL/runs/<run>                     # executive summary, summary.json, saw_policy_patch.yaml, report.md
 ```
 
 The dry run includes a stand-in for the driver: when the pilot waits for room,

@@ -1,70 +1,74 @@
-# Settings for saw_policy_node (the hammer-saw policy from auton_training).
+# Settings for saw_policy_node (drive-only RL + SafetyShield on /policy/channels).
 # Loaded by nemesis_gazebo/launch/nemesis.launch.py. Feet and seconds.
 #
-# Nothing below marked "measure" has been measured on the robot yet. The
-# policy was trained across a range around each value, so close is enough for
-# driving; the arm timing numbers decide where the hammer lands.
+# Human operates ALL weapon controls; auton NEVER controls blade or arm and
+# NEVER auto-starts (defaults to MANUAL until fresh /nemesis/override=false).
 /**:
   ros__parameters:
     # ── Which policy ──────────────────────────────────────────────────────
-    # A SAW_*.pt checkpoint. A relative path is taken from auton_training/.
-    # Empty: ppo_models/saw_v8a_traves_hold/SAW_upd375.pt
-    checkpoint: ""
+    # Relative paths are resolved from auton_training/.
+    # After training drive_v1 (scripts/train_drive.sh), switch to:
+    #   checkpoint: "ppo_models/drive_v1/DRIVE_latest.pt"
+    checkpoint: "ppo_models/saw_v11_run1/SAW_latest.pt"
 
     # ── Arena: how the dashboard's arena coordinates map to the policy's ──
-    # The policy's frame: feet, origin at a corner, heading counter-clockwise
-    # from the +x axis seen from above. HOMOG_DEST in nemesis_dashboard/backend/config.py
-    # decides what the dashboard publishes; describe it here.
+    # Policy frame: feet, origin at a corner, heading counter-clockwise from +x.
     units: "ft"              # "ft" or "m"
     origin: "corner"         # "corner" or "center"
-    y_down: false            # true if y grows the other way (image-style): otherwise every turn is mirrored
-    # 0 = the 48 ft BattleBox with its wall bulges (the band is on the y = 0 wall).
-    # Otherwise the size of a plain rectangular test floor, at most 48 x 48.
+    y_down: false            # true if y grows downward (image-style): otherwise every turn is mirrored
+    # 0 = the 48 ft BattleBox with saw_walls.py bulges (band along y = 0).
+    # Otherwise the size of a plain rectangular test floor (at most 48 x 48 ft).
     arena_width_ft: 0.0
     arena_height_ft: 0.0
 
-    # ── Heading and IMU ───────────────────────────────────────────────────
-    # The camera gives no heading. It starts from this and then follows the IMU.
-    # "opponent": the robot is set down facing the opponent (a normal start).
-    # Or a number: degrees, counter-clockwise from +x in the arena coordinates.
+    # ── Heading and IMU (verify gyro_sign on robot before raising speed caps) ─
+    # "opponent": robot starts pointing at opponent; or degrees CCW from +x.
     initial_heading: "opponent"
-    yaw_source: "orientation"   # "orientation": the IMU's fused yaw. "gyro": integrate angular_velocity.z
-    gyro_sign: 1.0              # -1.0 if the IMU reads clockwise as positive (mounted upside down)
+    yaw_source: "orientation"      # VERIFIED 2026-12-05: quat (+88.7 deg) == gyro (+89.2 deg), 0.5 deg diff
+    gyro_sign: 1.0                 # VERIFIED 2026-12-05: 90 deg CCW turn -> +89.2 deg @ 22.1 Hz, 0 drops
+    stop_on_heading_mismatch: false  # false: warn + cap speed to 0.3 on repeated IMU-vs-vision mismatch; true: stop
 
-    # ── Safety ────────────────────────────────────────────────────────────
-    weapon_enabled: false    # false: blade and arm commands are computed but never sent (drive only)
-    stop_at_bell: false      # true: stop when fight_seconds have passed. The clock is otherwise just an
-                             # input to the policy (it paces its swings by the time left) and stays at 0
-    stale_s: 1.0             # stop driving if our position or the IMU is older than this
-                             # (the policy trained with the camera losing a robot for up to 1.5 s)
+    # ── Safety & SafetyShield ─────────────────────────────────────────────
+    weapon_enabled: false          # drive-only: SafetyShield locks blade=-1.0 and arm=0.0 unconditionally
+    stop_at_bell: false            # true: publish neutral when fight_seconds reaches 0
+    override_timeout_s: 0.25       # treat /nemesis/override as MANUAL if heartbeat is older than this
+    own_warn_s: 0.25               # taper speed/turn if /nemesis/centroid is older than this (spark cloud ride-through)
+    own_stale_s: 0.75              # hard stop if /nemesis/centroid is older than this
+    imu_warn_s: 0.25               # taper turn/speed + decay gyro if /nemesis/imu is older than this (10 Hz RF ride-through)
+    imu_stale_s: 0.85              # hard stop if /nemesis/imu is older than this (tolerates ~7-8 dropped packets @ 10 Hz)
+    opp_warn_s: 0.50               # taper speed (weapon already locked off) if /opponent/centroid is older than this
+    opp_stale_s: 1.5               # hard stop if /opponent/centroid is older than this
+    imu_frozen_s: 0.90             # hard stop if IMU packet is bit-identical while commanding motion
+    recovery_ramp_s: 0.40          # smooth authority ramp-in after recovering from any lost signal
+    soft_margin_ft: 2.5            # geofence soft zone (past robot radius): linearly damps wall-inward thrust
+    hard_margin_ft: 0.8            # geofence hard zone (past robot radius): clamps inward thrust / brakes
+    max_throttle: 0.4              # staged bring-up cap (raise gradually 0.4 -> 0.7 -> 1.0 after field checks)
+    max_turn: 0.6                  # staged turn-rate cap (raise gradually after verifying gyro_sign)
+    max_dcmd_per_s: 5.0            # tread slew-rate limit (units/s); bypassed on immediate safety stops
+    keep_out: ["2,12,0,2", "14,16,0,2", "18,46,0,2", "2,10,2,4", "12,48,2,4", "2,46,4,6", "2,22,6,8", "34,48,6,8", "2,22,8,10", "36,48,8,14", "0,14,10,12", "0,4,12,14", "2,4,14,42", "36,46,14,26", "36,46,26,30", "34,48,30,34", "38,48,34,40", "34,48,40,42", "2,48,42,44", "2,18,44,46"]
 
     # ── Our robot (measure) ───────────────────────────────────────────────
-    half_len_ft: 0.9         # centre to front edge   (CAD body: 1.78 ft front to back)
-    half_wid_ft: 1.8         # centre to side edge    (CAD: 3.63 ft side to side)
+    half_len_ft: 0.75        # centre to front edge   (measured: 1.5 ft front to back)
+    half_wid_ft: 1.917       # centre to side edge    (measured: 3 ft 10 in = 3.833 ft side to side)
     half_track_ft: 1.48      # centre to tread centreline (CAD)
     reach_ft: 0.8            # where the saw comes down, beyond the front edge (CAD: 1.67 ft ahead of centre)
     tip_ft: 0.6              # contact radius of the saw
-    latency_s: 0.15          # camera capture to the arm starting to move
-    cmd_latency_s: 0.07      # command sent to the arm starting to move
+    latency_s: 0.110  # camera capture to robot motion (sensing + command delay; >= cmd_latency_s)
+    cmd_latency_s: 0.07      # command sent to robot motion
     fire_s: 0.35             # full swing, back to front
     retract_s: 0.50          # full swing, front to back
-    # The arm motor drives through a slip clutch, so it is only powered while the arm travels:
-    # forward for arm_drive_s per swing, then nothing while it rests on the target, back for
-    # arm_return_s, then nothing while parked. 0 = use fire_s and retract_s. Shorten these if the
-    # clutch still slips at the end of a swing; lengthen them if the arm stops short.
     arm_drive_s: 0.0
     arm_return_s: 0.0
     blade_full_erpm: 0.0     # weapon ERPM at full blade speed; 0 = no blade speed reading
 
     # ── The fight ─────────────────────────────────────────────────────────
-    swings: 10               # swings the arm has in it; when they are used up the arm stays parked
-    fight_seconds: 180.0     # what the policy is told the fight lasts
-                             # (a new fight: ros2 topic pub --once /nemesis/policy/reset std_msgs/msg/Empty)
+    swings: 10
+    fight_seconds: 180.0
 
-    # ── The opponent's card: fill in before each fight ────────────────────
-    opponent_kind: "horizontal"       # none, vert, drum or horizontal
+    # ── The opponent's card: horizontal spinner ───────────────────────────
+    opponent_kind: "horizontal"       # 100% horizontal spinner opponents
     opponent_half_len_ft: 2.5
     opponent_half_wid_ft: 1.0
-    opponent_weapon_fore_ft: 2.5      # weapon centre ahead of their centre (a horizontal's hub)
-    opponent_weapon_rad_ft: 1.5       # weapon contact radius (a horizontal's bar tip radius)
-    opponent_weapon_wide_ft: 0.0      # half width of a vert's or drum's front; 0 for a horizontal
+    opponent_weapon_fore_ft: 2.5      # horizontal spinner hub ahead of centre
+    opponent_weapon_rad_ft: 1.5       # horizontal bar tip radius
+    opponent_weapon_wide_ft: 0.0      # 0 for horizontal spinners

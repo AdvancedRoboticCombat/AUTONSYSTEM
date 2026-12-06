@@ -1,0 +1,155 @@
+{
+  "timestamp_utc": "2026-12-05T19:27:34.687237+00:00",
+  "source": {
+    "mode": "serial",
+    "target": "/dev/ttyACM0@115200"
+  },
+  "overall_status": "PASS",
+  "stationary": {
+    "packet_count": 89,
+    "elapsed_s": 4.0,
+    "protocol_versions": [
+      1
+    ],
+    "rate_hz": 22.12,
+    "inter_packet_ms": {
+      "min": 44.07,
+      "p50": 45.23,
+      "p95": 46.44,
+      "max": 46.54,
+      "std": 0.66
+    },
+    "drops_and_errors": {
+      "host_gap_drops": 0,
+      "dev_est_drops": 0,
+      "timestamp_advancing": true,
+      "timestamp_monotonic": true,
+      "dev_dt_p50_ms": 45.0,
+      "dev_dt_max_ms": 47.0,
+      "serial_errors_total": 0,
+      "crc_errors": 0,
+      "payload_errors": 0,
+      "stop_byte_errors": 0,
+      "other_serial_errors": 0,
+      "bad_sizes": {},
+      "non_finite_packets": 0
+    },
+    "status_flags": {
+      "imu_ok_ratio": 1.0,
+      "can_ok_ratio": 1.0
+    },
+    "motors": {},
+    "gyro_rad_s": {
+      "bias": [
+        -8.8e-05,
+        0.00011,
+        -8.8e-05
+      ],
+      "bias_deg_s": [
+        -0.005,
+        0.0063,
+        -0.005
+      ],
+      "rms_noise": [
+        0.001052,
+        0.000987,
+        0.000649
+      ],
+      "rms_noise_deg_s": [
+        0.0603,
+        0.0565,
+        0.0372
+      ]
+    },
+    "quaternion": {
+      "norm_min": 0.99997,
+      "norm_mean": 1.00001,
+      "norm_max": 1.00003,
+      "valid_ratio": 1.0,
+      "stationary_yaw_excursion_deg": 0.015,
+      "stationary_yaw_drift_deg": -0.01,
+      "stationary_yaw_drift_deg_s": -0.0025
+    },
+    "accelerometer": {
+      "mean": [
+        0.00158,
+        0.00645,
+        -0.00158
+      ],
+      "rms_noise": [
+        0.01686,
+        0.00978,
+        0.01943
+      ],
+      "norm_mean": 0.0264,
+      "norm_std": 0.0104,
+      "mode_guess": "gravity-removed linear accel (~0)"
+    },
+    "checks": [
+      {
+        "name": "packet_rate",
+        "status": "PASS",
+        "detail": "22.1 Hz (>= 15 Hz)"
+      },
+      {
+        "name": "link_jitter_drops",
+        "status": "PASS",
+        "detail": "p50=45.2ms p95=46.4ms max=46.5ms, errors=0, gaps=0"
+      },
+      {
+        "name": "timestamp_health",
+        "status": "PASS",
+        "detail": "Advancing monotonically (dev dt p50=45.0ms)"
+      },
+      {
+        "name": "imu_ok_flag",
+        "status": "PASS",
+        "detail": "imu_ok=True on 100.0% of packets"
+      },
+      {
+        "name": "can_ok_flag",
+        "status": "PASS",
+        "detail": "can_ok=True (0 VESC CAN ID(s) seen)"
+      },
+      {
+        "name": "quaternion_norm",
+        "status": "PASS",
+        "detail": "|q| mean=1.0000 (min=1.0000, max=1.0000), stationary yaw drift=-0.01 deg"
+      },
+      {
+        "name": "gyro_stationary",
+        "status": "PASS",
+        "detail": "bias=(-0.00009, +0.00011, -0.00009) rad/s, rms=(0.00105, 0.00099, 0.00065) rad/s"
+      },
+      {
+        "name": "accelerometer",
+        "status": "PASS",
+        "detail": "mean=(+0.002, +0.006, -0.002), rms=(0.0169, 0.0098, 0.0194), |a|=0.026 [gravity-removed linear accel (~0)]"
+      }
+    ]
+  },
+  "turn_check": {
+    "status": "PASS",
+    "packet_count": 136,
+    "elapsed_s": 5.23,
+    "integrated_gyro_deg": 89.22,
+    "integrated_gyro_raw_deg": 89.2,
+    "quaternion_dyaw_deg": 88.71,
+    "quat_vs_gyro_diff_deg": 0.5,
+    "quat_agrees_with_gyro": true,
+    "peak_gyro_z_rad_s": 1.1914,
+    "determined_gyro_sign": 1.0,
+    "recommended_yaw_source": "orientation",
+    "notes": [
+      "CCW rotation produced integrated gyro = +89.2 deg -> gyro_sign: 1.0",
+      "Quaternion yaw (+88.7 deg) matches integrated gyro (+89.2 deg), diff=0.5 deg -> recommend yaw_source: 'orientation'."
+    ]
+  },
+  "recommendations": {
+    "yaw_source": "orientation",
+    "gyro_sign": 1.0,
+    "gyro_sign_verified": true,
+    "stale_s": 1.0,
+    "saw_policy_yaml_snippet": "yaw_source: \"orientation\"   # orientation: fused quat yaw; gyro: integrate angular_velocity.z\ngyro_sign: 1.0              # measured via --turn-check\nstale_s: 1.0                # measured 22.1 Hz, max gap 47 ms"
+  }
+}

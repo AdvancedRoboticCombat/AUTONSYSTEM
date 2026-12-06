@@ -20,14 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "web" / "static"
 REPLAYS = ROOT / "web" / "replays"
 LOGS = ROOT / "logs" / "v8"
-LOGS_V9 = ROOT / "logs" / "v9"            # runs under the saw-v9 rules; shown as "v9_<name>"
+LOGS_V9 = ROOT / "logs" / "v9"            # runs under saw-v9/v10/v11 rules
+LOGS_V11 = ROOT / "logs" / "v11"          # optional v11 log directory
 YARD = ROOT / "eval" / "poc180"
 
 UPD = re.compile(r"^\[\s*([\d,]+)\] upd=\s*(\d+) sps=\s*(\d+) win=([\d.]+) loss=([\d.]+) draw=([\d.]+)"
-                 r"(?: hit=([\d.]+))? p=([\d.]+) lr=\S+ std=([\d.]+) kl=([\d.]+) ret=([+-][\d.]+)")
+                 r"(?: hit=([\d.]+))?(?: 0hit=([\d.]+))?(?: cwin=([\d.]+))? p=([\d.]+) lr=\S+ std=([\d.]+) kl=([\d.]+) ret=([+-][\d.]+)")
 LEN = re.compile(r"^\s+len180: n=(\d+) solid=([\d.]+) atk=([\d.]+) dealt=([\d.]+) taken=([\d.]+) swings=([\d.]+) "
                  r"land L/W/F=([\d.]+)/([\d.]+)/([\d.]+)")
-KEYS = ("update", "steps", "sps", "win", "loss", "draw", "hit", "ret",
+KEYS = ("update", "steps", "sps", "win", "loss", "draw", "hit", "zero_hit", "clean_win", "ret",
         "solid", "attack_in", "dealt", "taken", "swings", "legal", "side", "floor")
 _cache = {}
 
@@ -52,7 +53,11 @@ def parse_log(path):
             if m:
                 g = m.groups()
                 row = dict(update=int(g[1]), steps=int(g[0].replace(",", "")), sps=int(g[2]), win=float(g[3]),
-                           loss=float(g[4]), draw=float(g[5]), hit=float(g[6]) if g[6] else None, ret=float(g[10]))
+                           loss=float(g[4]), draw=float(g[5]),
+                           hit=float(g[6]) if g[6] else None,
+                           zero_hit=float(g[7]) if g[7] else None,
+                           clean_win=float(g[8]) if g[8] else None,
+                           ret=float(g[12]))
                 rows.append(row)
                 continue
             m = LEN.match(line)
@@ -76,13 +81,17 @@ def parse_log(path):
 
 def training():
     runs = []
-    for path in sorted(LOGS.glob("train_*.log")) + sorted(LOGS_V9.glob("train_*.log")):
-        doc = cached(path, parse_log)
-        if not doc["series"]["update"]:
+    sources = [(LOGS, ""), (LOGS_V9, "v9_"), (LOGS_V11, "v11_")]
+    for folder, pfx in sources:
+        if not folder.exists():
             continue
-        age = time.time() - path.stat().st_mtime
-        runs.append({"name": ("v9_" if path.parent == LOGS_V9 else "") + path.stem[len("train_"):], "log": path.name, "seconds_since_write": round(age),
-                     "live": age < 240 and not doc["crashed"], **doc})
+        for path in sorted(folder.glob("train_*.log")):
+            doc = cached(path, parse_log)
+            if not doc["series"]["update"]:
+                continue
+            age = time.time() - path.stat().st_mtime
+            runs.append({"name": pfx + path.stem[len("train_"):], "log": path.name, "seconds_since_write": round(age),
+                         "live": age < 240 and not doc["crashed"], **doc})
     return {"runs": runs, "now": time.time()}
 
 

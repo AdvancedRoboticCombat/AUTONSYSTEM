@@ -16,7 +16,7 @@ Usage:
 import argparse
 import os
 
-from backend.config import FIGHT_VIDEO_PATH, HOST, PORT, STREAM_WIDTH, Config
+from backend.config import FIGHT_VIDEO_PATH, HOST, PORT, STREAM_WIDTH, Config, detect_video_source
 from vision import VISION_METHODS
 
 
@@ -93,6 +93,8 @@ def config_from_args(argv=None) -> Config:
 
 def main(argv=None):
     config = config_from_args(argv)
+    if not config.start_with_fight_video:
+        config.video_source = detect_video_source()
     from backend.app import run  # after the arguments: --help stays instant
     run(config)
 

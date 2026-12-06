@@ -11,7 +11,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-from std_msgs.msg import Float64, Bool, Float32MultiArray
+from std_msgs.msg import Float64, Bool, Float32MultiArray, Int32MultiArray
 from geometry_msgs.msg import PointStamped, PoseStamped
 from sensor_msgs.msg import Imu, Image
 
@@ -40,13 +40,14 @@ class NemesisNode(Node):
         self.image_pub = self.create_publisher(Image, "/camera/image_raw", image_qos)
 
         # --- Subscribers (incoming from robot) ---
-        # TODO: confirm real topic names
         self.create_subscription(Float64, "/nemesis/weapon_motor/cmd_vel", self._on_weapon_motor_data, 10)
         self.create_subscription(Float64, "/nemesis/arm_motor/cmd_vel", self._on_arm_motor_data, 10)
         self.create_subscription(Float64, "/nemesis/left_wheels/cmd_vel", self._on_left_wheel_data, 10)
         self.create_subscription(Float64, "/nemesis/right_wheels/cmd_vel", self._on_right_wheel_data, 10)
         self.create_subscription(PoseStamped, "/nemesis/pose", self._on_pose_data, 10)
-        self.create_subscription(Imu, "/nemesis/imu", self._on_imu_data, 10)
+        self.create_subscription(Imu, "/nemesis/imu", self._on_imu_data, 20)
+        self.create_subscription(Int32MultiArray, "/nemesis/motor_erpm", self._on_motor_erpm, 10)
+        self.create_subscription(Float32MultiArray, "/control/channels", self._on_control_channels, 20)
         self.create_subscription(Float32MultiArray, "/nemesis/predicted_arc", self._on_predicted_arc, 10)
 
         # Publish the override state at a fixed rate, independent of the camera:
@@ -136,8 +137,85 @@ class NemesisNode(Node):
         return
 
     def _on_imu_data(self, msg: Imu):
-        # TODO: not yet wired up — IMU orientation → imu.rotation (utils.geometry.quat_to_yaw_deg)
-        return
+        def finite(val: float, default: float = 0.0) -> float:
+            v = float(val)
+            return v if math.isfinite(v) else default
+
+        qx = finite(msg.orientation.x)
+        qy = finite(msg.orientation.y)
+        qz = finite(msg.orientation.z)
+        qw = finite(msg.orientation.w, 1.0)
+        norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+        if norm > 1e-9:
+            qx, qy, qz, qw = qx / norm, qy / norm, qz / norm, qw / norm
+        else:
+            qx, qy, qz, qw = 0.0, 0.0, 0.0, 1.0
+
+        # Intrinsic ZYX (roll-pitch-yaw) matching utils.geometry.quat_to_yaw_deg
+        sinr_cosp = 2.0 * (qw * qx + qy * qz)
+        cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy)
+        roll_deg = math.degrees(math.atan2(sinr_cosp, cosr_cosp))
+
+        sinp = max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx)))
+        pitch_deg = math.degrees(math.asin(sinp))
+
+        siny_cosp = 2.0 * (qw * qz + qx * qy)
+        cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
+        yaw_deg = math.degrees(math.atan2(siny_cosp, cosy_cosp))
+
+        gx = finite(msg.angular_velocity.x)
+        gy = finite(msg.angular_velocity.y)
+        gz = finite(msg.angular_velocity.z)
+        ax = finite(msg.linear_acceleration.x)
+        ay = finite(msg.linear_acceleration.y)
+        az = finite(msg.linear_acceleration.z)
+        accel_norm = math.sqrt(ax * ax + ay * ay + az * az)
+
+        now = time.time()
+        stamp = msg.header.stamp
+        stamp_sec = (float(stamp.sec) + float(stamp.nanosec) * 1e-9) if stamp.sec > 0 else now
+
+        self.app.state.record_imu(
+            yaw_deg=yaw_deg,
+            pitch_deg=pitch_deg,
+            roll_deg=roll_deg,
+            gyro_rad={"x": gx, "y": gy, "z": gz},
+            gyro_deg={"x": math.degrees(gx), "y": math.degrees(gy), "z": math.degrees(gz)},
+            accel={"x": ax, "y": ay, "z": az},
+            accel_norm=accel_norm,
+            stamp_sec=stamp_sec,
+            now=now,
+        )
+
+    def _on_motor_erpm(self, msg: Int32MultiArray):
+        data = msg.data
+        items = []
+        for i in range(0, len(data) - 1, 2):
+            items.append({"canId": int(data[i]), "erpm": int(data[i + 1])})
+        items.sort(key=lambda item: item["canId"])
+        self.app.state.record_motors(items=items, now=time.time())
+
+    def _on_control_channels(self, msg: Float32MultiArray):
+        data = msg.data
+        if len(data) < 2:
+            return
+
+        def finite(val: float, default: float = 0.0) -> float:
+            v = float(val)
+            return v if math.isfinite(v) else default
+
+        left = finite(data[0], 0.0)
+        right = finite(data[1], 0.0)
+        blade = finite(data[2], -1.0) if len(data) > 2 else -1.0
+        arm = finite(data[3], 0.0) if len(data) > 3 else 0.0
+        self.app.state.record_control(
+            left=left,
+            right=right,
+            blade=blade,
+            arm=arm,
+            override=bool(self.app.override),
+            now=time.time(),
+        )
 
     def _on_predicted_arc(self, msg: Float32MultiArray):
         """Receives flat [x0,y0, x1,y1, ...] arc from policy engine, forwards to frontend."""

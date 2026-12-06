@@ -14,8 +14,9 @@ export default {
     },
     extend: {
       fontFamily: {
-        mono: ['"Share Tech Mono"', 'monospace'],
-        display: ['"Orbitron"', 'sans-serif'],
+        sans: ['"Inter"', '"Noto Sans"', 'system-ui', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
+        display: ['"Rajdhani"', '"Noto Sans"', 'system-ui', 'sans-serif'],
+        mono: ['"JetBrains Mono"', '"SF Mono"', '"Liberation Mono"', '"DejaVu Sans Mono"', '"Share Tech Mono"', 'ui-monospace', 'monospace'],
       },
       colors: {
         border: "hsl(var(--border))",
@@ -51,21 +52,25 @@ export default {
           DEFAULT: "hsl(var(--card))",
           foreground: "hsl(var(--card-foreground))",
         },
+        surface: {
+          base: "#080A0F",
+          card: "#0F131B",
+          well: "#141923",
+          elevated: "#1A2130",
+        },
+        nemesis: {
+          DEFAULT: "#F59E0B",
+          soft: "#FBBF24",
+        },
+        opponent: {
+          DEFAULT: "#38BDF8",
+          soft: "#7DD3FC",
+        },
         status: {
           ok: "hsl(var(--status-ok))",
           warning: "hsl(var(--status-warning))",
           critical: "hsl(var(--status-critical))",
           degraded: "hsl(var(--status-degraded))",
-        },
-        sidebar: {
-          DEFAULT: "hsl(var(--sidebar-background))",
-          foreground: "hsl(var(--sidebar-foreground))",
-          primary: "hsl(var(--sidebar-primary))",
-          "primary-foreground": "hsl(var(--sidebar-primary-foreground))",
-          accent: "hsl(var(--sidebar-accent))",
-          "accent-foreground": "hsl(var(--sidebar-accent-foreground))",
-          border: "hsl(var(--sidebar-border))",
-          ring: "hsl(var(--sidebar-ring))",
         },
       },
       borderRadius: {
@@ -84,18 +89,13 @@ export default {
         },
         pulse: {
           "0%, 100%": { opacity: "1" },
-          "50%": { opacity: "0.5" },
-        },
-        scan: {
-          "0%": { transform: "translateY(-100%)" },
-          "100%": { transform: "translateY(100%)" },
+          "50%": { opacity: "0.45" },
         },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
         "accordion-up": "accordion-up 0.2s ease-out",
         pulse: "pulse 2s ease-in-out infinite",
-        scan: "scan 3s linear infinite",
       },
     },
   },

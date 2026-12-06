@@ -176,8 +176,11 @@ HIDDEN  = 512           # trunk width and LSTM size
 #            vertical spinner behind the robot while parked and a hammer saw
 #            over the front when fired. Nothing ends a fight but the clock.
 #            Checkpoints are named SAW_*.
-RULES = ("classic", "saw")
-DEFAULT_NAME = {"classic": "ZACAI", "saw": "SAW"}
+# "drive"    drive-only RL against horizontal spinners (human operates all
+#            weapon controls; virtual human co-driver reward shaping).
+#            Checkpoints are named DRIVE_*.
+RULES = ("classic", "saw", "drive")
+DEFAULT_NAME = {"classic": "ZACAI", "saw": "SAW", "drive": "DRIVE"}
 
 # ─── Saw rules: the hammer saw ────────────────────────────────────────────
 # None of this has been measured on the robot yet (docs/assumptions.md). The
@@ -193,8 +196,7 @@ SAW_ACT_DIM = 4               # throttle, turn, arm (fire / park), blade speed
 # has magnets, how fast it is, how the speed controllers follow a command, how
 # late the camera and the radio are. Keys are the names in environment.RANGES.
 SAW_DR = dict(
-    v_max=(0.39, 0.98),        # 8.8 to 22.2 ft/s. The middle (0.685 = 15.5 ft/s) is the fastest Nemesis went on camera
-                               # in the Witch Doctor fight; the width is the old 0.50 to 1.10 (docs/camera_and_arena_notes.md)
+    v_max=(1.10, 1.43),        # 24.9 to 32.4 ft/s (17.0 to 22.1 mph). V_MAX_FT stays 22.64 ft/s for obs/tread scaling.
     grip=(0.30, 1.15),         # 0.3 to 0.5 is rubber on steel with no magnets
     yaw=(0.55, 1.10),          # treads scrub when they turn
     alpha=(0.30, 2.00),
@@ -312,7 +314,7 @@ DR_EN_TAU_S      = ((1.0, 2.2),     (0.7, 1.5),     (1.8, 3.5))     # spin-up ti
 # 5.6 to 8.6 rad/s top rate. A drum is small and fast (20 to 175 N m s). A
 # horizontal's axle is upright and turning costs it nothing. Estimates, not
 # measured on anybody's robot.
-DR_EN_GYRO       = ((0.35, 0.80),   (0.00, 0.45),   (0.0, 0.0))     # share of yaw rate lost at full blade speed
+DR_EN_GYRO       = ((0.62, 0.88),   (0.25, 0.55),   (0.0, 0.0))     # share of yaw rate lost at full blade speed (heavy 250lb verts lift a wheel early)
 DR_EN_KEEP       = ((0.35, 0.65),   (0.50, 0.80),   (0.15, 0.45))   # share of speed kept through a bite
 EN_RECOIL        = (0.3,            0.3,            0.6)            # share of the throw that comes back at them
 DR_EN_NOSE_FT    = ((0.3, 0.6),     (0.2, 0.4),     (0.9, 1.6))     # how far the blade reaches past the front edge
@@ -394,6 +396,9 @@ R_DAMAGE         = 0.25           # reward per unit of damage dealt
 # equal weight the run before learned to stay out of reach as the drivers got
 # better (engaged 75% of the time at p = 0.40, 54% at p = 0.80).
 R_TAKEN_SHARE    = 0.5
+R_HIT_TAKEN      = 0.0            # flat penalty per enemy spinner hit taken (raised via --hit-penalty)
+R_FIRST_HIT      = 0.0            # extra one-time penalty on taking the FIRST hit in a fight (--first-hit-penalty)
+R_CLEAN_BONUS    = 0.0            # extra multiplier on damage dealt while hits_taken == 0 (--clean-bonus)
 R_FOUL           = 0.01           # x blow, charged when a swing lands on the floor or on their weapon side. Small on
                                   # purpose: an average swing has to stay worth taking, or the policy stops swinging.
 ATTACK_IN_DMG    = 0.5            # blade damage in one fight that counts as having got an attack in. One fully charged
@@ -449,6 +454,13 @@ PRIV_DIM            = 70                   # true-state + plant/sensor DR featur
 AUX_CONT_DIM        = 14                   # continuous supervised targets for actor RNN auxiliary heads (SawEnv.aux_targets)
 AUX_BIN_DIM         = 2                    # binary supervised targets (opponent weapon dead, own stun)
 AUX_DIM             = AUX_CONT_DIM + AUX_BIN_DIM
+
+# Drive-only ruleset (drive_env.DriveEnv): 2-action driving against horizontal spinners.
+DRIVE_OBS_DIM       = OBS_DIM + 13         # 24 base + 2 own size + 1 time_left + 8 opp card + 2 strike-window = 37
+DRIVE_ACT_DIM       = 2                    # throttle, turn
+DRIVE_AUX_CONT_DIM  = 12                   # SawEnv.aux_targets minus so.arm and so.blade
+DRIVE_AUX_BIN_DIM   = 2                    # opponent weapon dead, own stun
+DRIVE_AUX_DIM       = DRIVE_AUX_CONT_DIM + DRIVE_AUX_BIN_DIM
 
 
 def angle_wrap(a):

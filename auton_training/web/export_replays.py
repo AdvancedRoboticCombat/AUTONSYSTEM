@@ -28,22 +28,22 @@ import numpy as np
 import torch
 
 from agent import load_agent, gate_from_meta
-from config import DEVICE, CTRL_DT, ARENA_FT, HAZ_PATH, ARM_PARKED, ARM_DOWN, EN_FRONT_DISCS
+from config import DEVICE, CTRL_DT, ARENA_FT, HAZ_PATH, ARM_PARKED, ARM_DOWN, EN_FRONT_DISCS, SAW_OBS_DIM, MPH2FT
 from environment import make_env
 from opponent_library import TYPE_NAMES, WEAKNESS_NAMES
 from poc180 import PANELS, COMMON
 from saw_env import W_NAMES, T_BLOW, T_FOUL, T_MISS, T_SOLID, T_TAKEN, T_DEALT, T_HURT, T_FIRE
-from saw_field import Scenario, PROFILE_TRAVES
+from saw_field import Scenario, PROFILE_TRAVES, PROFILE_JACKPOT
 
 OUT_DIR = ROOT / "web" / "replays"
-PANEL_NAMES = {"T": "Traves-like", "F": "Field", "L": "Old field"}
+PANEL_NAMES = {"J": "JackPot-like", "T": "Traves-like", "F": "Field", "L": "Old field"}
 COLUMNS = ["ox", "oy", "oa", "ex", "ey", "ea", "arm", "blade", "eblade", "flags", "dealt", "taken"]
 EVENTS = ((T_FIRE, "swing"), (T_SOLID, "solid"), (T_BLOW, "legal"), (T_FOUL, "side"), (T_MISS, "floor"), (T_TAKEN, "hit"))
 
 
 @torch.no_grad()
-def export(checkpoint, panels=("T", "F"), fights=4, seconds=180.0, swings=10, reach=0.5, seed_offset=0,
-           out_dir=OUT_DIR):
+def export(checkpoint, panels=("J", "T", "F"), fights=4, seconds=180.0, swings=10, reach=0.8, seed_offset=0,
+           out_dir=OUT_DIR, jp_rl=None):
     ckpt = Path(checkpoint)
     agent, meta = load_agent(str(ckpt), DEVICE)
     if meta["rules"] != "saw":
@@ -61,10 +61,15 @@ def export(checkpoint, panels=("T", "F"), fights=4, seconds=180.0, swings=10, re
         sc = Scenario(**{**COMMON, **PANELS[panel]["scenario"]}, swings=swings, reach_ft=reach,
                       heading_mode="none", fight_s=seconds)
         gated = gate_from_meta(meta)
-        env = make_env("saw", n, "combat", p=0.68, auto_reset=False, scenario=sc, arm_gate=gated)
+        legacy_obs = int(meta.get("obs_dim", SAW_OBS_DIM)) < SAW_OBS_DIM
+        env = make_env("saw", n, "combat", p=0.68, auto_reset=False, scenario=sc, arm_gate=gated,
+                       legacy_obs=legacy_obs)
         env.gate_rule = meta.get("gate_rule") or "heading"
         if meta.get("gate_persist"):
             env.gate_persist = int(meta["gate_persist"])
+        if jp_rl and panel == "J":
+            from jackpot_rl import JackPotOpponent
+            env.rl_opponent = JackPotOpponent(n, jp_rl, share=1.0)
         obs = env.reset()
         state = agent.initial_state(n, DEVICE)
         fresh = torch.ones(n, device=DEVICE)
@@ -84,13 +89,21 @@ def export(checkpoint, panels=("T", "F"), fights=4, seconds=180.0, swings=10, re
             so, se = env.saw_o, env.saw_e
             static.append({
                 "our": {"half_len": env.o_len[k].item(), "half_wid": env.o_wid[k].item(),
-                        "aft": so.aft[k].item(), "fore": so.fore[k].item(), "rad": so.rad[k].item()},
+                        "aft": so.aft[k].item(), "fore": so.fore[k].item(), "rad": so.rad[k].item(),
+                        "v_max_mph": round(env.our.v_max[k].item() / MPH2FT, 1),
+                        "yaw_cap": round(env.our.yaw_cap[k].item(), 1)},
                 "enemy": {"half_len": env.e_len[k].item(), "half_wid": env.e_wid[k].item(),
                           "weapon": W_NAMES[int(se.kind[k])], "fore": se.fore[k].item(), "wide": se.wide[k].item(),
-                          "rad": se.rad[k].item(), "tactic": TYPE_NAMES[int(env.opponents.types[k])],
+                          "rad": se.rad[k].item(),
+                          "tactic": "JackPot-RL" if (env.rl_opponent is not None and bool(env.rl_opponent.active[k])) else TYPE_NAMES[int(env.opponents.types[k])],
                           "weakness": WEAKNESS_NAMES[int(env.opponents.weakness[k])],
                           "level": env.field.p[k].item(),
-                          "traves": bool(env.field.profile[k] == PROFILE_TRAVES)},
+                          "traves": bool(env.field.profile[k] == PROFILE_TRAVES),
+                          "jackpot": bool(env.field.profile[k] == PROFILE_JACKPOT),
+                          "v_max_mph": round(env.enemy.v_max[k].item() / MPH2FT, 1),
+                          "yaw_cap": round(env.enemy.yaw_cap[k].item(), 1),
+                          "power": round(se.power[k].item(), 2),
+                          "gyro": round(se.gyro[k].item(), 2)},
             })
         for k, row in enumerate(snap()):
             frames[k].append(row)
@@ -114,7 +127,8 @@ def export(checkpoint, panels=("T", "F"), fights=4, seconds=180.0, swings=10, re
         t = env.tally.cpu()
         for k in range(n):
             f = np.round(np.array(frames[k], dtype=np.float64), 3)
-            name = f"{ckpt.parent.name}_{ckpt.stem}_{panel}{k + 1 + seed_offset}"
+            rl_tag = "_RL" if (env.rl_opponent is not None and bool(env.rl_opponent.active[k])) else ""
+            name = f"{ckpt.parent.name}_{ckpt.stem}_{panel}{k + 1 + seed_offset}{rl_tag}"
             doc = {
                 "name": name, "run": ckpt.parent.name, "checkpoint": ckpt.name, "update": meta.get("update", 0),
                 "panel": panel, "panel_name": PANEL_NAMES[panel], "fight": k + 1 + seed_offset,
@@ -142,12 +156,13 @@ def export(checkpoint, panels=("T", "F"), fights=4, seconds=180.0, swings=10, re
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("checkpoint")
-    ap.add_argument("--panels", nargs="+", choices=tuple(PANELS), default=["T", "F"])
+    ap.add_argument("--panels", nargs="+", choices=tuple(PANELS), default=["J", "T", "F"])
     ap.add_argument("--fights", type=int, default=4, help="fights per panel (default 4)")
     ap.add_argument("--seconds", type=float, default=180.0)
     ap.add_argument("--swings", type=int, default=10)
-    ap.add_argument("--reach", type=float, default=0.5)
+    ap.add_argument("--reach", type=float, default=0.8)
     ap.add_argument("--seed-offset", type=int, default=0, help="a different set of fights")
+    ap.add_argument("--jp-rl", help="JackPot RL checkpoint or folder to drive Panel J fights")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
-    export(a.checkpoint, tuple(a.panels), a.fights, a.seconds, a.swings, a.reach, a.seed_offset)
+    export(a.checkpoint, tuple(a.panels), a.fights, a.seconds, a.swings, a.reach, a.seed_offset, jp_rl=a.jp_rl)

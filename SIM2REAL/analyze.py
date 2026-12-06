@@ -67,6 +67,11 @@ MOVED_FT = 2.0               # a maneuver that travels less than this has no dir
 FREE_S, WARM_S = 3.0, 1.5    # free driving (a policy flight) is scored in stretches this long; its replay starts this early
 NOMINAL_DELAY = NOMINAL_LAG["act_lag"] + NOMINAL_LAG["obs_lag"]
 PLANT_KEYS = [k for k in NOMINAL if k != "half_track_ft"]
+FT_TO_M = 0.3048
+M_TO_FT = 1.0 / FT_TO_M
+RAD_TO_DEG = 180.0 / math.pi
+G_FT = 32.174
+G_M = 9.80665
 
 # Least squares: lowest and highest value allowed, and the step used to feel out the slope
 LIMITS = dict(
@@ -105,60 +110,103 @@ def read_table(path):
     return out
 
 
+def _ensure_strict_increasing(t):
+    """Make timestamps strictly increasing (guards np.gradient against burst packets with identical t)."""
+    t = np.asarray(t, dtype=float).copy()
+    for i in range(1, len(t)):
+        if t[i] <= t[i - 1]:
+            t[i] = t[i - 1] + 1e-5
+    return t
+
+
 def load_run(run_dir, use_imu=True):
     """Everything in a run folder, on a clock that starts at the first row."""
     d = Path(run_dir)
     meta = json.loads((d / "meta.json").read_text()) if (d / "meta.json").exists() else {}
     cmd, pos, ev = (read_table(d / f) for f in ("commands.csv", "position.csv", "events.csv"))
     imu = read_table(d / "imu.csv") if use_imu else {}
-    if "t" not in pos or len(pos["t"]) < 10:
+    if "t" not in pos or len(pos["t"]) < 5:
         raise SystemExit(f"{d}: position.csv is missing or nearly empty; nothing to analyse")
     run = SimpleNamespace(dir=d, name=d.name, meta=meta, source=meta.get("source", "?"))
     run.t0 = float(np.nanmin(pos["t"]))
-    if len(cmd.get("t", [])):
+    if len(cmd.get("t", [])) and np.isfinite(cmd["t"]).any():
         run.t0 = min(run.t0, float(np.nanmin(cmd["t"])))
 
-    mixer = meta.get("mixer", {})
+    mixer = meta.get("mixer") or {}
     run.half_track = float(mixer.get("half_track_ft") or
                            (mixer["tread_k"] * V_MAX_FT / YAW_RATE_MAX if mixer.get("tread_k") else NOMINAL["half_track_ft"]))
     run.k = plant.tread_k(run.half_track)
 
-    order = np.argsort(cmd["t"]) if len(cmd.get("t", [])) else np.array([], dtype=int)
-    run.tc = cmd["t"][order] - run.t0 if len(order) else np.array([])
-    run.left = cmd["left"][order] if len(order) else np.array([])
-    run.right = cmd["right"][order] if len(order) else np.array([])
+    if len(cmd.get("t", [])):
+        cok = np.isfinite(cmd["t"]) & np.isfinite(cmd["left"]) & np.isfinite(cmd["right"])
+        order = np.argsort(cmd["t"][cok])
+        run.tc = (cmd["t"][cok] - run.t0)[order]
+        run.left = cmd["left"][cok][order]
+        run.right = cmd["right"][cok][order]
+    else:
+        run.tc = run.left = run.right = np.array([])
 
     coasting = pos.get("coasting", np.zeros(len(pos["t"]))) > 0.5
     good = np.isfinite(pos["t"] + pos["x_ft"] + pos["y_ft"])
     run.frame_t = np.sort(pos["t"][good] - run.t0)                 # every frame, coasting or not (for the frame rate)
     keep = good & ~coasting
+    if keep.sum() < 5:
+        raise SystemExit(f"{d}: fewer than 5 non-coasting position fixes in position.csv "
+                         f"(total={len(pos['t'])}, coasting={int(coasting.sum())}); nothing to analyse")
     order = np.argsort(pos["t"][keep])
     run.tp = (pos["t"][keep] - run.t0)[order]
     run.pxy = np.array([pos["x_ft"][keep][order], pos["y_ft"][keep][order]])
     stamp = pos.get("t_stamp", pos["t"])
-    run.pos_stamp_age = float(np.nanmedian(pos["t"] - stamp))
+    diff_p = pos["t"][keep] - stamp[keep]
+    run.pos_stamp_age = float(np.nanmedian(diff_p)) if np.isfinite(diff_p).any() else 0.0
+    dt_cam = np.diff(run.frame_t)
+    dt_cam = dt_cam[dt_cam > 1e-5]
+    run.cam_hz = float(1.0 / np.median(dt_cam)) if len(dt_cam) else float("nan")
 
     run.has_imu = False
-    if len(imu.get("t", [])) > 50:
-        gyro = imu.get("gyro_z", np.full(len(imu["t"]), np.nan))
-        yaw = imu.get("yaw_rad", np.full(len(imu["t"]), np.nan))
+    run.imu_hz = float("nan")
+    run.acc_z = np.array([])
+    run.imu_quat_valid_frac = 0.0
+    if len(imu.get("t", [])) >= 10:
+        n_imu = len(imu["t"])
+        gyro = np.asarray(imu.get("gyro_z", np.full(n_imu, np.nan)), dtype=float)
+        yaw = np.asarray(imu.get("yaw_rad", np.full(n_imu, np.nan)), dtype=float)
         ok = np.isfinite(imu["t"]) & (np.isfinite(gyro) | np.isfinite(yaw))
-        order = np.argsort(imu["t"][ok])
-        run.ti = (imu["t"][ok] - run.t0)[order]
-        gyro, yaw = gyro[ok][order], yaw[ok][order]
-        if np.isfinite(yaw).all():
-            yaw = np.unwrap(yaw)
-        if not np.isfinite(gyro).all() or np.ptp(gyro) == 0:       # no rate gyro in the log: differentiate the yaw
-            gyro = np.gradient(yaw, run.ti)
-        if not np.isfinite(yaw).all():                             # no yaw in the log: add the gyro up
-            yaw = np.concatenate([[0.0], np.cumsum(0.5 * (gyro[1:] + gyro[:-1]) * np.diff(run.ti))])
-        run.gyro, run.yaw = gyro, yaw
-        run.acc = np.array([imu.get(a, np.full(len(imu["t"]), np.nan))[ok][order] for a in ("accel_x", "accel_y")])
-        run.imu_stamp_age = float(np.nanmedian(imu["t"] - imu.get("t_stamp", imu["t"])))
-        run.has_imu = len(run.ti) > 50
+        if ok.sum() >= 10:
+            order = np.argsort(imu["t"][ok])
+            ti = _ensure_strict_increasing((imu["t"][ok] - run.t0)[order])
+            gyro, yaw = gyro[ok][order].copy(), yaw[ok][order].copy()
+            yaw_fin = np.isfinite(yaw)
+            gyro_fin = np.isfinite(gyro)
+            run.imu_quat_valid_frac = float(np.mean(yaw_fin))
+            if yaw_fin.sum() >= 2:
+                unw = np.unwrap(yaw[yaw_fin])
+                yaw = np.interp(ti, ti[yaw_fin], unw)
+            if gyro_fin.sum() >= 2 and np.ptp(gyro[gyro_fin]) > 1e-9:
+                if not gyro_fin.all():
+                    gyro = np.interp(ti, ti[gyro_fin], gyro[gyro_fin])
+            elif yaw_fin.sum() >= 2:
+                gyro = np.gradient(yaw, ti)
+            else:
+                gyro = np.zeros_like(ti)
+            if yaw_fin.sum() < 2:
+                yaw = np.concatenate([[0.0], np.cumsum(0.5 * (gyro[1:] + gyro[:-1]) * np.diff(ti))])
+            run.ti, run.gyro, run.yaw = ti, gyro, yaw
+            run.raw_gyro, run.raw_yaw = gyro.copy(), yaw.copy()
+            run.acc = np.array([np.asarray(imu.get(a, np.full(n_imu, np.nan)), dtype=float)[ok][order]
+                                for a in ("accel_x", "accel_y")])
+            run.acc_z = np.asarray(imu.get("accel_z", np.full(n_imu, np.nan)), dtype=float)[ok][order]
+            t_st = imu.get("t_stamp", imu["t"])
+            diff_i = imu["t"][ok] - t_st[ok]
+            run.imu_stamp_age = float(np.nanmedian(diff_i)) if np.isfinite(diff_i).any() else 0.0
+            dt_i = np.diff(ti)
+            dt_i = dt_i[dt_i > 1e-4]
+            run.imu_hz = float(1.0 / np.median(dt_i)) if len(dt_i) else float("nan")
+            run.has_imu = len(run.ti) >= 10
 
     run.events = [(float(t) - run.t0, str(e), str(m), str(det)) for t, e, m, det in
-                  zip(ev.get("t", []), ev.get("event", []), ev.get("maneuver", []), ev.get("detail", []))]
+                  zip(ev.get("t", []), ev.get("event", []), ev.get("maneuver", []), ev.get("detail", []))
+                  if np.isfinite(t)]
     run.events.sort(key=lambda e: e[0])
     return run
 
@@ -177,6 +225,8 @@ def command_at(run, tq):
 
 def find_holds(g, thr, trn):
     """Stretches where a non-zero command stands still: (t_on, t_off, throttle, turn)."""
+    if len(g) < 2:
+        return []
     key = np.round(np.c_[thr, trn] / ZERO).astype(int)
     edges = np.r_[0, np.nonzero(np.any(np.diff(key, axis=0) != 0, axis=1))[0] + 1, len(g)]
     holds = []
@@ -214,7 +264,13 @@ def cut(run, n, name, lo, hi, whole=None):
         first = lo - WARM_S if s.kind == "free" else s.t_go - 0.15
         m = (run.tc >= first) & (run.tc <= hi) if len(run.tc) else np.zeros(0, bool)
         s.tc, s.left, s.right = run.tc[m], run.left[m], run.right[m]
-        s.sg = np.arange(s.tc[0], hi + 0.011, 0.01) if m.any() else np.array([lo, hi])
+        if m.any():
+            hi_g = max(hi, float(s.tc[-1])) + 0.011
+            s.sg = np.arange(s.tc[0], hi_g, 0.01)
+            if len(s.sg) < 2:
+                s.sg = np.array([float(s.tc[0]), float(s.tc[0]) + 0.02])
+        else:
+            s.sg = np.array([lo, max(hi, lo + 0.02)])
 
     m = (run.tp >= lo) & (run.tp <= hi)
     tp, pxy = run.tp[m], run.pxy[:, m]
@@ -222,7 +278,8 @@ def cut(run, n, name, lo, hi, whole=None):
         med = np.array([np.median(np.lib.stride_tricks.sliding_window_view(np.pad(c, 2, mode="edge"), 5), axis=1)
                         for c in pxy])
         near = np.hypot(*(pxy - med)) < 1.5
-        tp, pxy = tp[near], pxy[:, near]
+        if near.sum() >= 5:
+            tp, pxy = tp[near], pxy[:, near]
     s.tp, s.pxy = tp, pxy
     if len(tp) < 5:
         return None
@@ -236,6 +293,9 @@ def cut(run, n, name, lo, hi, whole=None):
     if run.has_imu:
         m = (run.ti >= lo) & (run.ti <= hi)
         s.ti, s.gyro, s.yaw = run.ti[m], run.gyro[m], run.yaw[m]
+        s.raw_gyro, s.raw_yaw = run.raw_gyro[m], run.raw_yaw[m]
+        s.acc = run.acc[:, m]
+        s.acc_z = run.acc_z[m]
     return s
 
 
@@ -291,7 +351,7 @@ def measure_noise(run, segs):
     """Scatter of the camera and the IMU while the robot stands still: the
     `still` maneuvers and the standing start of every other one."""
     out = dict(pos=float("nan"), n_pos=0, gyro=float("nan"), gyro_bias=0.0, yaw=float("nan"), yaw_drift=float("nan"),
-               acc=float("nan"))
+               acc=float("nan"), accel_z_median=float("nan"))
     quiet = [(s.lo, s.hi if s.kind == "still" else s.t_go) for s in segs]
     quiet = [(a, b) for a, b in quiet if b - a >= 0.3]
     dev = []
@@ -303,29 +363,42 @@ def measure_noise(run, segs):
         dev = np.concatenate(dev, axis=1).ravel()
         out.update(pos=1.4826 * float(np.median(np.abs(dev))), n_pos=dev.size // 2)
 
-    period = float(np.median(np.diff(run.frame_t)))
-    spans = [(s.lo, s.hi) for s in segs]
-    want = sum(b - a for a, b in spans) / period
+    dt_f = np.diff(run.frame_t) if len(run.frame_t) >= 2 else np.array([1.0 / 30.0])
+    dt_f = dt_f[dt_f > 1e-5]
+    period = float(np.median(dt_f)) if len(dt_f) else 1.0 / 30.0
+    spans = [(s.lo, s.hi) for s in segs] or [(float(run.tp[0]), float(run.tp[-1]))]
+    want = sum(max(0.0, b - a) for a, b in spans) / max(period, 1e-4)
     got = sum(np.sum((run.tp >= a) & (run.tp <= b)) for a, b in spans)
     out.update(period=period, frames=max(want, 1.0), dropout=float(np.clip(1.0 - got / max(want, 1.0), 0.0, 1.0)))
 
     if run.has_imu:
-        gy, yw, drift, ac = [], [], [], []
+        gy, yw, drift, ac, az_all = [], [], [], [], []
         for a, b in quiet:
             m = (run.ti >= a) & (run.ti <= b)
-            if m.sum() >= 20:
+            if m.sum() >= 5 and np.ptp(run.ti[m]) > 0.15:
                 gy.append(run.gyro[m])
                 line = np.polyfit(run.ti[m], run.yaw[m], 1)
                 yw.append(run.yaw[m] - np.polyval(line, run.ti[m]))
                 drift.append(line[0])
-                ac.append(run.acc[:, m] - np.nanmedian(run.acc[:, m], axis=1, keepdims=True))
+                am = run.acc[:, m]
+                if np.isfinite(am).any():
+                    med = np.array([[np.nanmedian(row) if np.isfinite(row).any() else np.nan] for row in am])
+                    ac.append(am - med)
+                azm = run.acc_z[m]
+                if np.isfinite(azm).any():
+                    az_all.append(azm[np.isfinite(azm)])
         if gy:
             gy = np.concatenate(gy)
             out.update(gyro_bias=float(np.median(gy)), gyro=mad(gy), yaw=mad(np.concatenate(yw)),
                        yaw_drift=float(np.median(drift)))
-            ac = np.concatenate(ac, axis=1).ravel()
-            if np.isfinite(ac).any():
-                out["acc"] = mad(ac[np.isfinite(ac)])
+            if ac:
+                ac = np.concatenate(ac, axis=1).ravel()
+                if np.isfinite(ac).any():
+                    out["acc"] = mad(ac[np.isfinite(ac)])
+        if az_all:
+            out["accel_z_median"] = float(np.median(np.concatenate(az_all)))
+        elif len(run.acc_z) and np.isfinite(run.acc_z).any():
+            out["accel_z_median"] = float(np.nanmedian(run.acc_z))
     return out
 
 
@@ -337,14 +410,17 @@ def first_order(run, s, sigma):
     with time constant `tau`, times `speed` (ft/s per unit of throttle), added
     up. Returns (speed, tau, delay)."""
     from scipy.signal import lfilter
+    sigma = max(float(sigma) if np.isfinite(sigma) else 0.2, 0.02)
     u = command_at(run, s.sg)[0]
     d = s.pxy - s.p0[:, None]
     far = d[:, np.hypot(*d) > 0.5 * s.travel]
+    if far.shape[1] < 2:
+        far = d
     line = np.linalg.svd(far @ far.T)[0][:, 0]                     # the line it drove along
     dist = line @ d
 
     def travelled(speed, tau, delay):
-        a = math.exp(-0.01 / tau)
+        a = math.exp(-0.01 / max(tau, 1e-4))
         return np.interp(s.tp - delay, s.sg, np.cumsum(lfilter([1 - a], [1, -a], u)) * 0.01 * speed)
     if np.dot(dist, travelled(10.0, 0.15, 0.15)) < 0:
         dist = -dist
@@ -361,8 +437,13 @@ def direct_throttle(run, L, sigma):
     for s in L:
         if len(s.holds) != 1:                                      # a doublet has two gears in it; the fit takes care of it
             continue
-        speed, t, d = first_order(run, s, sigma)
+        try:
+            speed, t, d = first_order(run, s, sigma)
+        except Exception:
+            continue
         level = s.holds[0][2]
+        if abs(level) < ZERO:
+            continue
         (fwd if level > 0 else rev).setdefault(round(abs(level), 2), []).append(speed * abs(level))
         tau.append(t)
         delay.append(d)
@@ -373,14 +454,15 @@ def direct_throttle(run, L, sigma):
         v = [float(np.median(levels[x])) for x in lv]
         if len(lv) >= 2:
             a, b = np.polyfit(lv, v, 1)
-            return a + b, float(np.clip(-b / a, 0.0, 0.4))
-        return v[0] / lv[0], None
+            if abs(a) > 1e-4:
+                return max(0.5, a + b), float(np.clip(-b / a, 0.0, 0.4))
+        return max(0.5, v[0] / max(lv[0], 0.05)), None
     out = dict(n_fwd=len(fwd), n_rev=len(rev), top_level=max(list(fwd) + list(rev) + [0.0]), speeds={"fwd": fwd, "rev": rev},
                tau=float(np.median(tau)) if tau else None, delay=float(np.median(delay)) if delay else None)
     if fwd:
         top, db = line(fwd)
         out.update(v_max=top / V_MAX_FT, deadband=db)
-        if rev:
+        if rev and top > 1e-4:
             top_rev, _ = line(rev)
             out["reverse"] = (top_rev / top) * (1 - (db or 0.0)) + (db or 0.0)
     return out
@@ -388,35 +470,58 @@ def direct_throttle(run, L, sigma):
 
 def direct_spin(S, bias):
     """Steady yaw rate of each turn hold (median gyro over its second half),
-    the slope of the gyro on the way up, and when the way up began."""
+    the slope of the gyro on the way up, and when the way up began. Also records
+    steady turn rates per level (CCW and CW) and checks gyro vs d(yaw)/dt."""
     ratio, rate, slope, onset = {}, [], [], []
+    rates_ccw, rates_cw = {}, {}
+    quat_agree = []
     for s in S:
         for t_on, t_off, _, trn in s.holds:
-            w = (s.ti > t_on + 0.5 * (t_off - t_on) + 0.05) & (s.ti < t_off)
-            if w.sum() < 5:
+            if abs(trn) < ZERO:
+                continue
+            hold_len = t_off - t_on
+            w = (s.ti > t_on + 0.5 * hold_len + 0.05) & (s.ti < t_off)
+            if w.sum() < 3:
+                w = (s.ti > t_on + 0.4 * hold_len) & (s.ti <= t_off + 0.03)
+            if w.sum() < 3:
                 continue
             om = float(np.median(s.gyro[w])) - bias
+            if abs(om) < 1e-4:
+                continue
             ratio.setdefault(round(trn, 2), []).append(om / (trn * YAW_RATE_MAX))
             rate.append(abs(om))
+            bucket = rates_ccw if trn > 0 else rates_cw
+            bucket.setdefault(round(abs(trn), 2), []).append(om)
+            if np.ptp(s.ti[w]) > 0.15:
+                dyaw_dt = float(np.polyfit(s.ti[w], s.yaw[w], 1)[0])
+                if abs(dyaw_dt) > 0.1:
+                    quat_agree.append(bool(np.sign(dyaw_dt) == np.sign(om)))
             up = (s.gyro - bias) * np.sign(om)
             i = np.nonzero((s.ti > t_on) & (up > 0.7 * abs(om)))[0]
             j = np.nonzero((s.ti > t_on) & (up < 0.2 * abs(om)) & (s.ti < (s.ti[i[0]] if len(i) else t_off)))[0]
-            if len(i) and len(j) and i[0] - j[-1] >= 3:
+            if len(i) and len(j) and i[0] - j[-1] >= 2:
                 a, b = np.polyfit(s.ti[j[-1]:i[0] + 1], up[j[-1]:i[0] + 1], 1)
-                slope.append(a)
-                onset.append(-b / a - t_on)
+                if a > 0.2:
+                    slope.append(a)
+                    onset.append(-b / a - t_on)
     if not ratio:
         return None
     by_level = {}
     for lvl, r in ratio.items():
         by_level.setdefault(abs(lvl), []).append(float(np.median(r)))
-    gain = max(float(np.mean(r)) for r in by_level.values())
-    left = [np.median(r) for lvl, r in ratio.items() if lvl > 0]
-    right = [np.median(r) for lvl, r in ratio.items() if lvl < 0]
+    gain = max((float(np.mean(r)) for r in by_level.values()), key=abs)
+    left = [float(np.median(r)) for lvl, r in ratio.items() if lvl > 0]
+    right = [float(np.median(r)) for lvl, r in ratio.items() if lvl < 0]
+    lr = None
+    if left and right and abs(max(right, key=abs)) > 1e-4:
+        lr = float(max(left, key=abs) / max(right, key=abs) - 1.0)
     return dict(yaw_gain=gain, top=max(rate) / YAW_RATE_MAX,
                 alpha=float(np.median(slope)) / ALPHA_MAX_RPS2 if slope else None,
                 d_imu=float(np.clip(np.median(onset), 0.0, 0.5)) if onset else None,
-                left_right=float(max(left) / max(right) - 1.0) if left and right else None,
+                left_right=lr,
+                quat_consistent=(all(quat_agree) if quat_agree else None),
+                rates_ccw={str(k): float(np.median(v)) for k, v in sorted(rates_ccw.items())},
+                rates_cw={str(k): float(np.median(v)) for k, v in sorted(rates_cw.items())},
                 ratios={str(k): float(np.median(v)) for k, v in sorted(ratio.items())})
 
 
@@ -506,7 +611,9 @@ def solve(names, x0, residual_cols):
     in time (the model does not have the shape of the data). A number the
     data does not react to at all gets an infinite variance."""
     lo, hi, h = (np.array([LIMITS[n][i] for n in names]) for i in range(3))
-    x0 = np.clip(np.asarray(x0, dtype=float), lo + 1e-6, hi - 1e-6)
+    x0 = np.asarray(x0, dtype=float)
+    x0 = np.where(np.isfinite(x0), x0, 0.5 * (lo + hi))
+    x0 = np.clip(x0, lo + 1e-6, hi - 1e-6)
     memo = {}
 
     def both(x):
@@ -522,9 +629,17 @@ def solve(names, x0, residual_cols):
     sol = least_squares(lambda x: both(x)[0], x0, jac=lambda x: both(x)[1], bounds=(lo, hi), x_scale=10 * h,
                         loss="soft_l1", f_scale=3.0, max_nfev=40, xtol=1e-6, ftol=1e-8)
     r, J = both(sol.x)
+    if len(r) == 0:
+        return sol.x, np.full((len(names), len(names)), np.inf), float("nan"), (r, J, np.array([]), np.zeros(len(names), bool), 1.0)
     w = 1.0 / np.sqrt(1.0 + (r / 3.0) ** 2)
-    rho = float(np.clip(np.corrcoef(r[:-1], r[1:])[0, 1], 0.0, 0.95))
+    rho = 0.0
+    if len(r) >= 3 and np.std(r[:-1]) > 1e-12 and np.std(r[1:]) > 1e-12:
+        c = float(np.corrcoef(r[:-1], r[1:])[0, 1])
+        if np.isfinite(c):
+            rho = float(np.clip(c, 0.0, 0.95))
     widen = max(1.0, 1.4826 * float(np.median(np.abs(r)))) * math.sqrt((1 + rho) / (1 - rho))
+    if not np.isfinite(widen) or widen < 1.0:
+        widen = 1.0
     A = (J * w[:, None]).T @ J
     live = np.diag(A) * h * h > 1e-3                               # one step of this number changes something
     cov = np.full((len(names), len(names)), np.inf)
@@ -571,7 +686,12 @@ def fit_group(segs, num, names, signal, sigma, bias=0.0):
         for i in range(n):
             m = slice(ends[i], ends[i + 1])
             Ai, gi = (Jl[m] * w[m, None]).T @ Jl[m], Jl[m].T @ (w[m] * r[m])
-            left_out[i, live] = x[live] - np.linalg.pinv(A - Ai) @ (g - gi)
+            dA = A - Ai
+            if np.all(np.isfinite(dA)):
+                try:
+                    left_out[i, live] = x[live] - np.linalg.pinv(dA) @ (g - gi)
+                except np.linalg.LinAlgError:
+                    pass
     spread = lambda v: math.sqrt((n - 1) / n * float(np.sum((v - v.mean()) ** 2)))
     sig = {name: float(max(math.sqrt(cov[i, i]), spread(left_out[:, i]))) for i, name in enumerate(names)}
 
@@ -596,8 +716,11 @@ def fit_group(segs, num, names, signal, sigma, bias=0.0):
             wc = 1.0 / np.sqrt(1.0 + (R[:, c] / 3.0) ** 2)
             g = Jo.T @ (wc * R[:, c])
             cost.append(18.0 * np.sum(np.sqrt(1.0 + (R[:, c] / 3.0) ** 2) - 1.0) - g @ np.linalg.pinv((Jo * wc[:, None]).T @ Jo) @ g)
-        ok = (np.array(cost) - min(cost)) / widen ** 2 < 4.0
-        return float(grid[ok].min()), float(grid[ok].max()), float(grid[int(np.argmin(cost))])
+        cost_arr = np.asarray(cost, dtype=float)
+        ok = (cost_arr - np.nanmin(cost_arr)) / max(widen ** 2, 1e-9) < 4.0
+        if not ok.any():
+            ok[int(np.nanargmin(cost_arr))] = True
+        return float(grid[ok].min()), float(grid[ok].max()), float(grid[int(np.nanargmin(cost_arr))])
     return sig, rms, sigma_of_sum, allowed
 
 
@@ -622,51 +745,419 @@ def judged(name, value, sigma, **kw):
                  real_sigma=sigma * scale if np.isfinite(sigma) else None, **kw)
 
 
+def check_alignment(run, segs, S, A, noise, sig_p, warnings):
+    """Automatic gyro_sign and y_down / frame handedness checks using raw sensor streams.
+    Disambiguates:
+      - gyro_sign: -1.0 (IMU Z inverted / upside down)
+      - y_down: true    (camera Y inverted / left-handed arena frame)
+      - swapped treads  (both IMU & camera turn opposite to commanded turn while IMU is upright)
+    Also flips gyro/yaw or camera Y internally when inverted so downstream physics fits still succeed."""
+    az_med = noise.get("accel_z_median", float("nan"))
+    az_upside_down = bool(np.isfinite(az_med) and az_med < -5.0)
+    az_in_g_units = bool(np.isfinite(az_med) and 0.65 < abs(az_med) < 1.35)
+    if az_in_g_units:
+        warnings.append(f"IMU accel_z reads {az_med:+.2f} while still (looks like units of g instead of m/s^2). "
+                        "Check telemetry_receiver_ros.py accelerometer scaling.")
+
+    gyro_votes = []
+    quat_votes = []
+    raw_bias = noise["gyro_bias"] if np.isfinite(noise["gyro_bias"]) else 0.0
+    if run.has_imu:
+        for s in S + A:
+            if not hasattr(s, "ti") or len(s.ti) < 6:
+                continue
+            for t_on, t_off, _, trn in s.holds:
+                if abs(trn) < 0.1:
+                    continue
+                hold_len = t_off - t_on
+                w = (s.ti > t_on + 0.45 * hold_len) & (s.ti <= t_off + 0.03)
+                if w.sum() < 3:
+                    continue
+                om = float(np.median(s.raw_gyro[w])) - raw_bias
+                if abs(om) > 0.15:
+                    gyro_votes.append(bool(np.sign(om) == np.sign(trn)))
+                if np.ptp(s.ti[w]) > 0.15:
+                    dyaw = float(np.polyfit(s.ti[w], s.raw_yaw[w], 1)[0])
+                    if abs(dyaw) > 0.15 and abs(om) > 0.15:
+                        quat_votes.append(bool(np.sign(dyaw) == np.sign(om)))
+
+    cam_cmd_votes = []
+    cam_imu_votes = []
+    for s in A:
+        for t_on, t_off, thr, trn in s.holds:
+            if abs(thr) < ZERO or abs(trn) < ZERO:
+                continue
+            d = s.pxy - s.p0[:, None]
+            far = (np.hypot(*d) > max(1.0, 5 * sig_p)) & (s.tp < t_off + 0.45)
+            if far.sum() < 6:
+                continue
+            bearing = np.unwrap(np.arctan2(d[1, far], d[0, far]))
+            swing = float(np.median(bearing[-3:]) - np.median(bearing[:3]))
+            if abs(swing) <= 0.15:
+                continue
+            cam_cmd_votes.append(bool(np.sign(swing) == np.sign(trn)))
+            if run.has_imu and hasattr(s, "ti") and len(s.ti) >= 6:
+                t_a, t_b = float(s.tp[far][0]), float(s.tp[far][-1])
+                dy_imu = float(np.interp(t_b, s.ti, s.raw_yaw) - np.interp(t_a, s.ti, s.raw_yaw))
+                if abs(dy_imu) > 0.15:
+                    cam_imu_votes.append(bool(np.sign(swing) == np.sign(dy_imu)))
+
+    gyro_ok = None if not gyro_votes else (sum(gyro_votes) >= len(gyro_votes) / 2)
+    quat_ok = None if not quat_votes else (sum(quat_votes) >= len(quat_votes) / 2)
+    cam_ok = None if not cam_cmd_votes else (sum(cam_cmd_votes) >= len(cam_cmd_votes) / 2)
+    cam_imu_ok = None if not cam_imu_votes else (sum(cam_imu_votes) >= len(cam_imu_votes) / 2)
+
+    rec_gyro_sign = 1.0
+    rec_y_down = False
+    internal_flip_gyro = False
+    internal_flip_cam = False
+    treads_swapped = False
+    gyro_status = "NOT_TESTED"
+    y_down_status = "NOT_TESTED"
+    diagnosis = "No turning maneuvers available to verify sign/frame alignment."
+
+    if gyro_ok is not None:
+        gyro_status = "PASS" if gyro_ok else "FLIPPED"
+    if cam_ok is not None:
+        y_down_status = "PASS" if cam_ok else "FLIPPED"
+
+    if gyro_ok is False and cam_ok is False:
+        if az_upside_down:
+            rec_gyro_sign = -1.0
+            rec_y_down = True
+            internal_flip_gyro = True
+            internal_flip_cam = True
+            diagnosis = ("Both IMU gyro and camera arcs are inverted AND accel_z < -5 m/s^2: "
+                         "set gyro_sign: -1.0 AND y_down: true in saw_policy.yaml.")
+            warnings.append("IMU is inverted (set gyro_sign: -1.0) AND camera Y-axis is inverted (set y_down: true)!")
+        else:
+            # Turn itself is physically reversed (swapped treads / reversed steering channel).
+            # NEVER recommend flipping gyro_sign or y_down in saw_policy.yaml — fix tread_calibration.json
+            # or swap the treads instead! Flip internally ONLY so downstream physics fits still converge.
+            treads_swapped = True
+            gyro_status = "SWAPPED_TREADS"
+            y_down_status = "SWAPPED_TREADS"
+            rec_gyro_sign = 1.0
+            rec_y_down = False
+            internal_flip_gyro = True
+            internal_flip_cam = True
+            diagnosis = ("BOTH IMU gyro and camera arcs turned OPPOSITE to the turn command while IMU appears upright: "
+                         "SWAPPED TREADS / REVERSED TURN! Fix nemesis_control/tread_calibration.json or swap L/R treads; "
+                         "do NOT flip gyro_sign or y_down in saw_policy.yaml!")
+            warnings.append("CRITICAL: Both IMU and camera saw the robot turn OPPOSITE to the turn command — "
+                            "fix tread_calibration.json / swap left-right treads or reverse steering channel; "
+                            "do NOT flip gyro_sign or y_down in saw_policy.yaml!")
+    elif gyro_ok is False:
+        rec_gyro_sign = -1.0
+        internal_flip_gyro = True
+        diagnosis = ("IMU gyro reads NEGATIVE for a CCW (+left) turn command — set gyro_sign: -1.0 in "
+                     "saw_policy.yaml and SIM2REAL/settings.yaml.")
+        warnings.append("IMU gyro reads NEGATIVE for CCW (+left) turn commands! Set gyro_sign: -1.0 in "
+                        "nemesis_policy_engine/config/saw_policy.yaml and SIM2REAL/settings.yaml "
+                        "(IMU was flipped internally for this analysis).")
+    elif cam_ok is False:
+        rec_y_down = True
+        internal_flip_cam = True
+        diagnosis = ("Camera arcs curve OPPOSITE to the turn command (while IMU agrees with command): "
+                     "camera arena Y-axis is inverted — set y_down: true in saw_policy.yaml!")
+        warnings.append("Camera arena frame is mirrored (arcs curve opposite to turn command while IMU agrees)! "
+                        "Set y_down: true in nemesis_policy_engine/config/saw_policy.yaml "
+                        "(camera Y was flipped internally for this analysis).")
+    elif gyro_ok is True and cam_ok is True:
+        diagnosis = "PASS — IMU gyro_sign (+1.0) and camera frame handedness (y_down: false) match commands."
+    elif gyro_ok is True:
+        diagnosis = ("IMU gyro_sign (+1.0) PASS on spins. Camera y_down not tested (add arc_left/arc_right "
+                     "to verify camera frame handedness).")
+    elif cam_ok is True:
+        diagnosis = "Camera frame handedness (y_down: false) PASS on arcs. IMU gyro_sign not tested (no IMU/spins)."
+
+    if quat_ok is False:
+        warnings.append("IMU quaternion yaw rate d(yaw)/dt has OPPOSITE sign to gyro_z! Check IMU firmware/frame.")
+    if az_upside_down and gyro_ok is None:
+        warnings.append(f"IMU accel_z is {az_med:+.2f} m/s^2 while still (upside-down mounting suspected; run spins to verify gyro_sign).")
+
+    # Flip internally so physics model fitting still recovers accurate turn/bleed/pull numbers!
+    if internal_flip_gyro and run.has_imu:
+        noise["gyro_bias"] = -noise["gyro_bias"]
+        for obj in [run] + [s for s in segs if hasattr(s, "ti")]:
+            obj.gyro, obj.yaw = -obj.gyro, -obj.yaw
+    if internal_flip_cam:
+        run.pxy = np.array([run.pxy[0], -run.pxy[1]])
+        for s in segs:
+            s.pxy = np.array([s.pxy[0], -s.pxy[1]])
+            s.p0 = np.array([s.p0[0], -s.p0[1]])
+
+    return dict(
+        gyro_sign_recommended=rec_gyro_sign,
+        gyro_sign_status=gyro_status,
+        gyro_votes=f"{sum(gyro_votes)}/{len(gyro_votes)}" if gyro_votes else "0/0",
+        gyro_quat_consistent=quat_ok,
+        y_down_recommended=rec_y_down,
+        y_down_status=y_down_status,
+        cam_arc_votes=f"{sum(cam_cmd_votes)}/{len(cam_cmd_votes)}" if cam_cmd_votes else "0/0",
+        cam_vs_imu_votes=f"{sum(cam_imu_votes)}/{len(cam_imu_votes)}" if cam_imu_votes else "0/0",
+        treads_swapped_suspect=treads_swapped,
+        accel_z_median_mps2=float(az_med) if np.isfinite(az_med) else None,
+        diagnosis=diagnosis,
+    )
+
+
+def _savgol_safe(y, win_pts, polyorder, deriv, delta):
+    """Apply Savitzky-Golay derivative safely even on short arrays."""
+    from scipy.signal import savgol_filter
+    n = len(y)
+    if n < 5:
+        g = np.gradient(y, delta)
+        return np.gradient(g, delta) if deriv == 2 else g
+    w = min(n if n % 2 == 1 else n - 1, max(5, int(win_pts) | 1))
+    p = min(polyorder, w - 1)
+    return savgol_filter(y, window_length=w, polyorder=p, deriv=deriv, delta=delta)
+
+
+def measure_linear_dynamics(run, L, num, noise):
+    """Linear acceleration (a_max), 0->90% rise time, braking deceleration, and IMU linear accel cross-check."""
+    # 1. Exact full-throttle step response from fitted Plant
+    p_sim = plant.Plant(**{k: num[k] for k in NOMINAL})
+    p_sim.reset(0.0, 0.0, 0.0)
+    dt_p = 0.01
+    v_step, a_step = [0.0], [0.0]
+    for _ in range(300):                                           # 3.0 s full throttle forward
+        st = p_sim.step(1.0, 1.0, dt=dt_p)
+        a_step.append((st["v_fts"] - v_step[-1]) / dt_p)
+        v_step.append(st["v_fts"])
+    v_peak_model = float(max(v_step))
+    a_max_model = float(max(a_step))
+    t_rise_90_model = None
+    t_rise_63_model = None
+    if v_peak_model > 0.5:
+        idx90 = next((i for i, v in enumerate(v_step) if v >= 0.90 * v_peak_model), None)
+        idx63 = next((i for i, v in enumerate(v_step) if v >= 0.632 * v_peak_model), None)
+        t_rise_90_model = idx90 * dt_p if idx90 is not None else None
+        t_rise_63_model = idx63 * dt_p if idx63 is not None else None
+    a_brake_vals = []
+    v_prev = v_step[-1]
+    for _ in range(200):                                           # 2.0 s neutral roll-out / brake
+        st = p_sim.step(0.0, 0.0, dt=dt_p)
+        a_brake_vals.append(-(st["v_fts"] - v_prev) / dt_p)
+        v_prev = st["v_fts"]
+    a_brake_model = float(max(a_brake_vals)) if a_brake_vals else None
+
+    # 2. Empirical per-step camera velocity/acceleration + IMU linear accel cross-check
+    cam_a_peaks, cam_rise90, cam_brakes = [], [], []
+    imu_a_norm_peaks, imu_brakes, imu_onsets, imu_cam_ratios = [], [], [], []
+    imu_x_signed_peaks = []
+    best_step = None  # highest-throttle step for apples-to-apples camera vs IMU summary
+    per_step = []
+    d_cam = float(num.get("d_cam", NOMINAL_DELAY))
+    tau_est = float(num.get("tau", NOMINAL["tau"]))
+    sig_p = noise["pos"] if np.isfinite(noise["pos"]) and noise["n_pos"] >= 10 else 0.2
+    az_med = noise.get("accel_z_median", float("nan"))
+    imu_scale_ft = G_FT if (np.isfinite(az_med) and 0.65 < abs(az_med) < 1.35) else M_TO_FT
+
+    for s in L:
+        if len(s.holds) != 1:
+            continue
+        t_on, t_off, thr, _ = s.holds[0]
+        hold_s = t_off - t_on
+        if abs(thr) < 0.15 or len(s.tp) < 8:
+            continue
+        d = s.pxy - s.p0[:, None]
+        far = d[:, np.hypot(*d) > 0.4 * s.travel]
+        if far.shape[1] < 2:
+            far = d
+        line = np.linalg.svd(far @ far.T)[0][:, 0]
+        dist = line @ d
+        # Orient dist so positive = direction the robot actually moved during this step
+        if float(np.median(dist[-3:]) - np.median(dist[:3])) < 0:
+            dist = -dist
+
+        # Noise-immune per-step first-order fit (avoids 2nd-derivative noise blowup on camera fixes)
+        a_pk_cam = float("nan")
+        v_ss_fit = float("nan")
+        t90_fit = None
+        try:
+            sp_u, tau_s, _ = first_order(run, s, sig_p)
+            v_ss_fit = float(sp_u * abs(thr))
+            a_pk_cam = min(v_ss_fit / max(float(tau_s), 0.02), float(num["grip"]) * A_LONG_MAX_FT)
+            t90_fit = float(tau_s) * math.log(10.0)
+        except Exception:
+            pass
+
+        dt_g = 0.02
+        tg = np.arange(float(s.tp[0]), float(s.tp[-1]) + 1e-6, dt_g)
+        if len(tg) < 10:
+            continue
+        dg = np.interp(tg, s.tp, dist)
+        win_v = max(7, int(round(min(0.30, max(0.18, 0.7 * tau_est)) / dt_g)) | 1)
+        vg = _savgol_safe(dg, win_v, 2, 1, dt_g)
+
+        t0_cam = t_on + d_cam
+        t1_cam = t_off + d_cam
+        w_ss = (tg >= t0_cam + 0.65 * hold_s) & (tg <= t1_cam + 0.04)
+        v_ss = float(np.median(vg[w_ss])) if w_ss.sum() >= 3 else float(np.max(vg))
+        if not np.isfinite(a_pk_cam):
+            # Fallback: linear velocity slope over initial rise window
+            w_acc = (tg >= t0_cam) & (tg <= t0_cam + min(0.30, max(0.14, 0.6 * tau_est)))
+            if w_acc.sum() >= 4:
+                a_pk_cam = float(np.polyfit(tg[w_acc], vg[w_acc], 1)[0])
+        if np.isfinite(a_pk_cam) and a_pk_cam > 0.5:
+            cam_a_peaks.append((abs(thr), a_pk_cam))
+        t90_cam = None
+        if v_ss > 1.5 and hold_s >= max(0.8, 2.5 * tau_est):
+            # Only read empirical 0->90% directly when the hold is long enough to reach steady state
+            w_rise = (tg >= t0_cam) & (tg <= t1_cam + 0.1)
+            if w_rise.sum() >= 4:
+                hits = np.nonzero(w_rise & (vg >= 0.90 * v_ss))[0]
+                if len(hits):
+                    t90_val = float(tg[hits[0]] - t0_cam)
+                    if 0.02 <= t90_val <= hold_s + 0.1:
+                        t90_cam = t90_val
+                        cam_rise90.append(t90_val)
+        elif t90_fit is not None and 0.03 <= t90_fit <= 4.0:
+            t90_cam = t90_fit
+            cam_rise90.append(t90_fit)
+
+        # Braking deceleration: fit velocity decay slope right after throttle drops to zero
+        a_brk_cam = float("nan")
+        w_brk_lin = (tg >= t1_cam) & (tg <= min(float(tg[-1]), t1_cam + min(0.35, max(0.16, 0.7 * tau_est))))
+        if w_brk_lin.sum() >= 4:
+            slope_b = float(-np.polyfit(tg[w_brk_lin], vg[w_brk_lin], 1)[0])
+            if slope_b > 0.5:
+                a_brk_cam = slope_b
+                cam_brakes.append((abs(thr), a_brk_cam))
+
+        # IMU linear acceleration cross-check
+        a_pk_imu_norm, a_brk_imu = None, None
+        if run.has_imu and hasattr(s, "ti") and len(s.ti) >= 8 and hasattr(s, "acc"):
+            ax, ay = s.acc[0], s.acc[1]
+            ax_fin = np.isfinite(ax)
+            if ax_fin.sum() >= 6:
+                q_mask = (s.ti < t_on) & ax_fin
+                ax0 = float(np.median(ax[q_mask])) if q_mask.sum() >= 3 else float(np.median(ax[ax_fin][:3]))
+                ay_fin = np.isfinite(ay)
+                ay0 = float(np.median(ay[(s.ti < t_on) & ay_fin])) if ((s.ti < t_on) & ay_fin).sum() >= 3 else (
+                    float(np.median(ay[ay_fin][:3])) if ay_fin.any() else 0.0)
+                dax = (ax - ax0) * imu_scale_ft * (1.0 if thr > 0 else -1.0)
+                day = ((ay - ay0) * imu_scale_ft) if ay_fin.any() else np.zeros_like(dax)
+                dax = np.where(np.isfinite(dax), dax, 0.0)
+                day = np.where(np.isfinite(day), day, 0.0)
+                norm_a = np.hypot(dax, day)
+                wi_acc = (s.ti >= t_on) & (s.ti <= t_on + min(hold_s, max(0.45, 1.5 * tau_est)))
+                if wi_acc.sum() >= 3:
+                    # Mean of top-2 samples rejects single-sample vibration glitches without clipping 22 Hz peaks
+                    top2 = np.sort(norm_a[wi_acc])[-2:]
+                    a_pk_imu_norm = float(np.mean(top2))
+                    idx_m = int(np.argmax(np.abs(dax[wi_acc])))
+                    imu_x_signed_peaks.append(float(dax[wi_acc][idx_m]))
+                    if a_pk_imu_norm > 1.0:
+                        imu_a_norm_peaks.append((abs(thr), a_pk_imu_norm))
+                        if np.isfinite(a_pk_cam) and a_pk_cam > 1.0:
+                            imu_cam_ratios.append(a_pk_imu_norm / a_pk_cam)
+                        thresh = 0.30 * a_pk_imu_norm
+                        hits_i = np.nonzero((s.ti >= t_on) & (s.ti <= t_on + 0.5) & (norm_a >= thresh))[0]
+                        if len(hits_i):
+                            lag_i = float(s.ti[hits_i[0]] - t_on)
+                            if 0.0 <= lag_i <= 0.45:
+                                imu_onsets.append(lag_i)
+                wi_brk = (s.ti >= t_off) & (s.ti <= min(float(s.ti[-1]), t_off + max(0.5, 1.5 * tau_est)))
+                if wi_brk.sum() >= 3:
+                    brk_top2 = np.sort(norm_a[wi_brk])[-2:]
+                    val_b = float(np.mean(brk_top2))
+                    if val_b > 1.0:
+                        a_brk_imu = val_b
+                        imu_brakes.append((abs(thr), a_brk_imu))
+
+        step_info = dict(
+            maneuver=s.name, throttle=round(float(thr), 2), hold_s=round(float(hold_s), 2),
+            v_steady_cam_fts=round(v_ss_fit if np.isfinite(v_ss_fit) else v_ss, 2),
+            a_peak_cam_fts2=round(a_pk_cam, 2) if np.isfinite(a_pk_cam) else None,
+            t_rise_90_cam_s=round(t90_cam, 3) if t90_cam is not None else None,
+            a_brake_cam_fts2=round(a_brk_cam, 2) if np.isfinite(a_brk_cam) else None,
+            a_peak_imu_fts2=round(a_pk_imu_norm, 2) if a_pk_imu_norm is not None else None,
+            a_brake_imu_fts2=round(a_brk_imu, 2) if a_brk_imu is not None else None,
+        )
+        per_step.append(step_info)
+        if np.isfinite(a_pk_cam) and (best_step is None or abs(thr) > abs(best_step["throttle"]) or
+                                      (abs(thr) == abs(best_step["throttle"]) and thr > 0)):
+            best_step = step_info
+
+    imu_x_reversed = bool(imu_x_signed_peaks and np.median(imu_x_signed_peaks) < -2.0)
+    top_thr = max((t for t, _ in cam_a_peaks), default=None)
+    a_cam_max = float(np.median([a for t, a in cam_a_peaks if abs(t - top_thr) < 0.05])) if top_thr else None
+    top_thr_i = max((t for t, _ in imu_a_norm_peaks), default=None)
+    a_imu_max = float(np.median([a for t, a in imu_a_norm_peaks if abs(t - top_thr_i) < 0.05])) if top_thr_i else None
+    top_thr_bc = max((t for t, _ in cam_brakes), default=None)
+    a_brake_cam = float(np.median([a for t, a in cam_brakes if abs(t - top_thr_bc) < 0.05])) if top_thr_bc else None
+    top_thr_bi = max((t for t, _ in imu_brakes), default=None)
+    a_brake_imu = float(np.median([a for t, a in imu_brakes if abs(t - top_thr_bi) < 0.05])) if top_thr_bi else None
+    return dict(
+        model_v_max_fts=v_peak_model,
+        model_a_max_fts2=a_max_model,
+        model_t_rise_90_s=t_rise_90_model,
+        model_t_rise_63_s=t_rise_63_model,
+        model_a_brake_fts2=a_brake_model,
+        obs_top_throttle=round(top_thr, 2) if top_thr is not None else None,
+        cam_a_peak_max_fts2=a_cam_max,
+        cam_t_rise_90_s=float(np.median(cam_rise90)) if cam_rise90 else None,
+        cam_a_brake_fts2=a_brake_cam,
+        imu_a_peak_max_fts2=a_imu_max,
+        imu_a_brake_fts2=a_brake_imu,
+        imu_cam_ratio=float(np.median(imu_cam_ratios)) if imu_cam_ratios else None,
+        imu_x_reversed=imu_x_reversed,
+        imu_acc_act_lag_s=float(np.median(imu_onsets)) if imu_onsets else None,
+        per_step=per_step,
+    )
+
+
 def fit_run(run, segs, prior, say=print):
     """The whole fit. Returns the numbers for fit.json, the plant numbers
-    and delays to replay with, the noise measurements, and warnings about
-    the data (a sign or a frame the wrong way round)."""
+    and delays to replay with, the noise measurements, linear dynamics,
+    alignment checks, and warnings about the data."""
     num = dict(prior, half_track_ft=run.half_track)
     num.setdefault("d_cam", NOMINAL_DELAY)
     num.setdefault("d_imu", NOMINAL_LAG["act_lag"])
     res, warnings = {}, []
     noise = measure_noise(run, segs)
-    sig_p = noise["pos"] if np.isfinite(noise["pos"]) and noise["n_pos"] >= 20 else 0.2
+    sig_p = noise["pos"] if np.isfinite(noise["pos"]) and noise["n_pos"] >= 10 else 0.2
     L = [s for s in segs if s.kind == "throttle" and s.travel >= MOVED_FT and len(s.tc)]
-    S = [s for s in segs if s.kind == "spin" and run.has_imu and len(s.tc) and len(s.ti) > 20]
+    S = [s for s in segs if s.kind == "spin" and run.has_imu and len(s.tc) and len(s.ti) >= 10]
     A = [s for s in segs if s.kind == "arc" and s.travel >= MOVED_FT and len(s.tc)]
     path_based = "" if run.has_imu else " Path-based: no IMU in this run."
 
+    # ── Automatic sign & frame handedness checks (flips internally if inverted so fits still succeed) ──
+    align = check_alignment(run, segs, S, A, noise, sig_p, warnings)
+
     # ── Turn only: the gyro against the replayed yaw rate ──
+    spin_direct = {}
     if S:
         d = direct_spin(S, noise["gyro_bias"]) or {}
-        if d.get("yaw_gain", 1.0) < 0:
-            # The robot turns against the command on every spin: the IMU counts the other way round from the
-            # simulator (counter-clockwise positive, seen from above). Turn it over rather than fit nonsense.
-            warnings.append("The gyro reads NEGATIVE for a turn command to the left. The simulator's yaw is positive "
-                            "counter-clockwise seen from above; the IMU's sign was flipped for this analysis. Check the IMU "
-                            "mounting or the tread wiring before trusting the heading in a fight.")
-            noise["gyro_bias"] *= -1
-            for obj in [run] + [s for s in segs if hasattr(s, "ti")]:
-                obj.gyro, obj.yaw = -obj.gyro, -obj.yaw
-            d = direct_spin(S, noise["gyro_bias"]) or {}
-        num.update({k: d[k] for k in ("yaw_gain", "alpha", "d_imu") if d.get(k)})
-        num["yaw"] = 1.05 * d["top"] if d.get("top") else num["yaw"]
+        spin_direct = d
+        num.update({k: d[k] for k in ("yaw_gain", "alpha", "d_imu") if d.get(k) is not None and np.isfinite(d[k]) and d[k] > 0})
+        spin_levels = {round(abs(trn), 2) for s in S for _, _, _, trn in s.holds if abs(trn) > ZERO}
+        can_see_cap = len(spin_levels) >= 2 or max(spin_levels, default=0.0) >= 0.95
+        if can_see_cap:
+            num["yaw"] = 1.05 * d["top"] if d.get("top") else num["yaw"]
+            spin_fit_names = ["yaw_gain", "yaw", "alpha", "d_imu"]
+        else:
+            # Single spin level below 1.0 cannot separate yaw_gain from yaw cap: hold yaw cap high
+            num["yaw"] = max(prior["yaw"], 1.5 * d.get("top", 0.5))
+            spin_fit_names = ["yaw_gain", "alpha", "d_imu"]
         sig_g = max(noise["gyro"], 0.01) if np.isfinite(noise["gyro"]) else 0.05
-        sig, rms, _, _ = fit_group(S, num, ["yaw_gain", "yaw", "alpha", "d_imu"], "gyro", sig_g, noise["gyro_bias"])
+        sig, rms, _, _ = fit_group(S, num, spin_fit_names, "gyro", sig_g, noise["gyro_bias"])
         say(f"  gyro: {len(S)} spins in place, residual {rms:.1f} x gyro noise")
         # Is the yaw cap ever what holds the replay back? If not, the spins only say it is at least what they reached.
         cap = YAW_RATE_MAX * num["yaw"]
         om = np.concatenate([np.abs(replay_cols(s, num)[0]["omega_rps"][:, 0]) for s in S])
-        capped, top = np.mean(om > 0.99 * cap) * len(om) * 0.01 > 0.15, float(om.max())
+        capped, top = (can_see_cap and np.mean(om > 0.99 * cap) * len(om) * 0.01 > 0.15), float(om.max())
         how = f"simulator fitted to the gyro of {len(S)} spins in place"
         res["yaw_gain"] = judged("yaw_gain", num["yaw_gain"], sig["yaw_gain"], direct=d.get("yaw_gain"), how=how)
         res["alpha"] = judged("alpha", num["alpha"], sig["alpha"], direct=d.get("alpha"), how=how + " (the ramp of the yaw rate)")
-        if capped and np.isfinite(sig["yaw"]):
+        if capped and "yaw" in sig and np.isfinite(sig["yaw"]):
             res["yaw"] = judged("yaw", num["yaw"], sig["yaw"], direct=d.get("top"), how=how + " (where the yaw rate stops rising)")
         else:
-            res["yaw"] = judged("yaw", top / YAW_RATE_MAX, 0.0, quality="bound", how=how,
-                                note="At least this: the spins never ran into a cap, so it may be higher.")
+            note_cap = ("At least this: only one spin level (< 1.0) was tested, so the yaw cap cannot be separated from yaw_gain."
+                        if not can_see_cap else "At least this: the spins never ran into a cap, so it may be higher.")
+            res["yaw"] = judged("yaw", top / YAW_RATE_MAX, 0.0, quality="bound", how=how, note=note_cap)
             num["yaw"] = max(prior["yaw"], 1.02 * top / YAW_RATE_MAX)
         res["delay_imu"] = entry(num["d_imu"], sig["d_imu"], "measured" if sig["d_imu"] < 0.03 else "weak", unit="s",
                                  direct=d.get("d_imu"), how="command sent to the gyro moving (command delay + IMU link)")
@@ -674,29 +1165,33 @@ def fit_run(run, segs, prior, say=print):
             res["spin_left_right"] = entry(d["left_right"], None, "measured", unit="share",
                                            how="steady yaw rate turning left over turning right, minus 1",
                                            note="The simulator has no such number; a large one argues for a wider yaw_gain.")
+        res["spin_rates_direct"] = {"ccw": d.get("rates_ccw", {}), "cw": d.get("rates_cw", {})}
     else:
         why = ("no spin-in-place maneuvers in this run" if run.has_imu else
                "needs a gyro: no IMU in this run, and the camera gives no heading while the robot turns on the spot")
         for name in ("yaw", "alpha"):
             res[name] = entry(None, None, "not measured", note=why, unit=REAL[name][1])
         res["delay_imu"] = entry(None, None, "not measured", note=why, unit="s")
+        res["spin_rates_direct"] = {"ccw": {}, "cw": {}}
 
     # ── Throttle only, then throttle and arcs together: the camera path against the replayed path ──
     names, d, da, spin_gain = [], {}, {}, num["yaw_gain"]
     if L:
         d = direct_throttle(run, L, sig_p)
         names = ["v_max", "tau", "grip", "pull", "d_cam"]
-        if "v_max" not in d:                                       # only reverse drives: reverse cannot be told from top speed
+        if "v_max" not in d and d.get("n_rev", 0) > 0 and d.get("n_fwd", 0) == 0:
+            # only reverse drives: reverse cannot be told from top speed
             names[0] = "reverse"
         else:
-            num["v_max"] = d["v_max"]
-            if d["n_fwd"] >= 2 or d["n_rev"] >= 2:
+            if "v_max" in d:
+                num["v_max"] = d["v_max"]
+            if d.get("n_fwd", 0) >= 2 or d.get("n_rev", 0) >= 2:
                 names.append("deadband")
-                num["deadband"] = d["deadband"] if d["deadband"] is not None else num["deadband"]
-            if d["n_rev"]:
+                num["deadband"] = d["deadband"] if d.get("deadband") is not None else num["deadband"]
+            if d.get("n_rev", 0):
                 names.append("reverse")
                 num["reverse"] = d.get("reverse", num["reverse"])
-        if d["delay"] is not None:
+        if d.get("delay") is not None:
             num.update(d_cam=float(np.clip(d["delay"], 0.02, 0.5)), tau=float(np.clip(d["tau"], 0.02, 1.0)))
         sig, rms, sigma_of_sum, allowed = fit_group(L, num, names, "path", sig_p)
     group, arcs_apart = L, ""
@@ -704,12 +1199,8 @@ def fit_run(run, segs, prior, say=print):
         # The arcs lean on the throttle numbers (speed in the arc against speed in a straight line), so they are
         # fitted together with them: the uncertainty of one then carries into the other.
         da = direct_arc(A, num, sig_p)
-        if da["mirrored"]:
-            warnings.append("The arcs curve the OPPOSITE way to the turn command. Either the camera's arena frame is a mirror "
-                            "image of the simulator's (x and y along two walls, counter-clockwise positive seen from above) or "
-                            "the treads are swapped. The turn numbers below are not to be trusted until that is settled.")
         alone = (dict(num), sig, rms, sigma_of_sum, allowed) if L else None
-        num.update({k: float(np.clip(da[k], *LIMITS[k][:2])) for k in ("yaw_gain", "bleed") if da[k] is not None})
+        num.update({k: float(np.clip(da[k], *LIMITS[k][:2])) for k in ("yaw_gain", "bleed") if da[k] is not None and np.isfinite(da[k])})
         # With no spins to say how fast the robot swings into a turn, the arcs have to be allowed their own answer,
         # or a wrong one bends the delay and tau to make up for it. It is not reported as a measurement.
         arc_names = ["bleed", "yaw_gain"] + ([] if S else ["alpha"])
@@ -777,15 +1268,18 @@ def fit_run(run, segs, prior, say=print):
                                    how="command sent to the camera position moving (act_lag + obs_lag), from the same fit")
         both = sigma_of_sum("d_cam", "tau")
         res["lag_plus_tau"] = entry(num["d_cam"] + num["tau"], both, "measured" if both < 0.03 else "weak", unit="s",
-                                    direct=None if d["delay"] is None else d["delay"] + d["tau"],
+                                    direct=None if (d["delay"] is None or d["tau"] is None) else d["delay"] + d["tau"],
                                     how="sum of delay_total and tau: how far behind its commands the robot runs",
                                     note="Better determined than either part: a later start and a slower response look alike.")
         res["speeds_direct"] = {k: {str(l): float(np.median(v)) for l, v in sorted(lv.items())} for k, lv in d["speeds"].items()}
+        res.setdefault("v_max", entry(None, None, "not measured", unit=REAL["v_max"][1],
+                                      note="no forward throttle maneuvers in this run (only reverse drives)"))
     else:
         for name in ("v_max", "reverse", "deadband", "tau", "grip", "pull"):
             res.setdefault(name, entry(None, None, "not measured", note="no throttle-only maneuvers in this run",
                                        unit=REAL.get(name, (1, ""))[1]))
         res["delay_total"] = entry(None, None, "not measured", note="no throttle-only maneuvers in this run", unit="s")
+        res["speeds_direct"] = {"fwd": {}, "rev": {}}
     for name in ("reverse", "deadband"):
         res.setdefault(name, entry(None, None, "not measured", unit="share",
                                    note="needs reverse drives" if name == "reverse" else "needs two or more throttle levels"))
@@ -813,27 +1307,60 @@ def fit_run(run, segs, prior, say=print):
         res.setdefault("yaw_gain", entry(None, None, "not measured", unit=REAL["yaw_gain"][1],
                                          note="no arcs in this run" + ("" if run.has_imu else ", and no IMU for the spins")))
 
+    # ── Linear acceleration, 0->90% rise time, braking, and IMU accel cross-check ──
+    dyn = measure_linear_dynamics(run, L, num, noise) if L else None
+    if dyn:
+        vmax_qual = res.get("v_max", {}).get("quality")
+        tau_qual = res.get("tau", {}).get("quality")
+        res["a_max"] = entry(dyn["model_a_max_fts2"], None, "measured" if vmax_qual == "measured" else "weak",
+                             unit="ft/s^2", real=dyn["model_a_max_fts2"],
+                             direct=dyn["cam_a_peak_max_fts2"],
+                             how="peak full-throttle linear acceleration from fitted plant (camera & IMU cross-checked)",
+                             note=(f"Camera peak {dyn['cam_a_peak_max_fts2']:.1f} ft/s^2" if dyn["cam_a_peak_max_fts2"] else "") +
+                                  (f"; IMU peak {dyn['imu_a_peak_max_fts2']:.1f} ft/s^2" if dyn["imu_a_peak_max_fts2"] else ""))
+        res["t_rise_90"] = entry(dyn["model_t_rise_90_s"], None, "measured" if tau_qual == "measured" else "weak",
+                                 unit="s", direct=dyn["cam_t_rise_90_s"],
+                                 how="0 to 90% speed rise time on a full-throttle step")
+        if dyn["cam_a_brake_fts2"] is not None or dyn["model_a_brake_fts2"] is not None:
+            res["a_brake"] = entry(dyn["cam_a_brake_fts2"] or dyn["model_a_brake_fts2"], None, "measured",
+                                   unit="ft/s^2", direct=dyn["imu_a_brake_fts2"],
+                                   how="braking / roll-out deceleration when throttle returns to zero")
+        if dyn.get("imu_x_reversed"):
+            warnings.append("IMU linear_acceleration.x is NEGATIVE during forward acceleration (IMU X-axis points backward).")
+
     # ── Splitting the delay, as far as the data allows ──
+    # Prefer IMU-based split whenever live IMU onset is measured (ros_bridge stamps after YOLO, not at shutter).
     total, imu = res["delay_total"], res["delay_imu"]
-    stamped = run.pos_stamp_age > 0.005
-    if total["value"] is not None and stamped:
+    if imu["value"] is None and dyn and dyn.get("imu_acc_act_lag_s") is not None:
+        imu = entry(dyn["imu_acc_act_lag_s"], None, "weak", unit="s",
+                    how="command sent to IMU accelerometer onset on throttle steps")
+        res["delay_imu"] = imu
+        num["d_imu"] = float(dyn["imu_acc_act_lag_s"])
+    stamped = run.pos_stamp_age > 0.015
+    if total["value"] is not None and imu["value"] is not None:
+        act_v = float(imu["value"])
+        obs_v = max(0.0, float(total["value"]) - act_v)
+        res["act_lag"] = entry(act_v, imu["sigma"], "bound" if imu["quality"] != "weak" else "weak", unit="s",
+                               how="command sent to IMU onset (cmd -> radio -> treads + IMU link)",
+                               note="At most this: includes the IMU telemetry link delay (~10-45 ms).")
+        res["obs_lag"] = entry(obs_v, math.hypot(total["sigma"] or 0, imu["sigma"] or 0) if (total["sigma"] or imu["sigma"]) else None,
+                               "bound" if imu["quality"] != "weak" else "weak", unit="s",
+                               how="delay_total minus IMU onset delay (camera + detector + homography)",
+                               note="At least this, for the same reason.")
+    elif total["value"] is not None and stamped:
         res["obs_lag"] = entry(run.pos_stamp_age, None, "weak", unit="s", how="arrival time minus the position message's own stamp",
                                note="Right only if that stamp is when the frame was taken; it misses the camera's own delay.")
-        res["act_lag"] = entry(total["value"] - run.pos_stamp_age, total["sigma"], "weak", unit="s", how="delay_total minus obs_lag")
-    elif total["value"] is not None and imu["value"] is not None:
-        res["act_lag"] = entry(imu["value"], imu["sigma"], "bound", unit="s", how="delay to the gyro",
-                               note="At most this: it still contains the IMU link's own delay.")
-        res["obs_lag"] = entry(total["value"] - imu["value"], math.hypot(total["sigma"] or 0, imu["sigma"] or 0), "bound", unit="s",
-                               how="delay_total minus the delay to the gyro", note="At least this, for the same reason.")
+        res["act_lag"] = entry(max(0.0, total["value"] - run.pos_stamp_age), total["sigma"], "weak", unit="s",
+                               how="delay_total minus obs_lag")
     else:
         why = ("Only their sum is measured (delay_total): the position messages are stamped when they are sent, not when "
-               "the frame was taken, and there is no gyro to time the command alone.")
+               "the frame was taken, and there is no IMU onset to time the command alone.")
         res["act_lag"] = entry(None, None, "not measured", unit="s", note=why)
         res["obs_lag"] = entry(None, None, "not measured", unit="s", note=why)
 
     # ── Sensors ──
     res["pos_noise"] = entry(noise["pos"], 1.17 * noise["pos"] / math.sqrt(2 * noise["n_pos"]) if noise["n_pos"] else None,
-                             "measured" if noise["n_pos"] >= 20 else "not measured", unit="ft",
+                             "measured" if noise["n_pos"] >= 10 else "not measured", unit="ft",
                              how=f"scatter of {noise['n_pos']} camera fixes while standing still (per axis)")
     res["dropout"] = entry(noise["dropout"], math.sqrt(max(noise["dropout"], 0.005) / noise["frames"]), "measured", unit="share of frames",
                            how=f"camera frames missing or coasting, at one frame per {noise['period'] * 1000:.0f} ms")
@@ -844,14 +1371,14 @@ def fit_run(run, segs, prior, say=print):
         res["hdg_noise"] = entry(noise["yaw"], None, "measured", unit="rad", how="IMU yaw scatter while standing still",
                                  note=f"Yaw drifts {noise['yaw_drift']:+.4f} rad/s while standing still.")
         res["accel_noise"] = entry(noise["acc"], None, "measured" if np.isfinite(noise["acc"]) else "not measured",
-                                   unit="the log's own units", how="accelerometer scatter while standing still")
+                                   unit="m/s^2", how="accelerometer scatter while standing still")
     else:
         why = "no IMU in this run" if not run.has_imu else "no standing-still stretch with IMU samples"
         for name, unit in (("gyro_noise", "rad/s"), ("hdg_noise", "rad"), ("accel_noise", "")):
             res[name] = entry(None, None, "not measured", unit=unit, note=why)
     res["side_slip"] = entry(None, None, "not measured", unit="rad",
                              note="Needs a heading that does not come from the path itself." if not run.has_imu else "")
-    return res, num, noise, warnings
+    return res, num, noise, dyn, align, warnings
 
 
 # ─── Replay: the same commands through the simulator ──────────────────────
@@ -947,22 +1474,28 @@ def side_slip(run, segs, num, track, sigma):
     worst = None
     shift = num["d_cam"] - num["d_imu"]
     for s in segs:
-        if s.kind != "arc" or len(s.ti) < 20 or track is None:
+        if s.kind != "arc" or not hasattr(s, "ti") or len(s.ti) < 10 or track is None:
             continue
         for t_on, t_off, _, _ in s.holds:
             w = np.nonzero((s.tp > t_on + num["d_cam"] + 0.4 * (t_off - t_on)) & (s.tp < t_off))[0]
-            if len(w) < 8:
+            if len(w) < 6:
+                continue
+            dt_span = float(s.tp[w][-1] - s.tp[w][0])
+            if dt_span <= 0.05:
+                continue
+            gm = (s.ti > s.tp[w][0]) & (s.ti < s.tp[w][-1])
+            if not gm.any():
                 continue
             mid = 0.5 * (s.tp[w][1:] + s.tp[w][:-1])
             hdg = np.interp(mid - shift, s.ti, s.yaw) + np.interp(s.t_go, *track)
             step = np.diff(s.pxy[:, w], axis=1)
             fwd = float(np.sum(step[0] * np.cos(hdg) + step[1] * np.sin(hdg)))
             side = float(np.sum(-step[0] * np.sin(hdg) + step[1] * np.cos(hdg)))
-            om = float(np.median(s.gyro[(s.ti > s.tp[w][0]) & (s.ti < s.tp[w][-1])]))
+            om = float(np.median(s.gyro[gm]))
             slip = math.atan2(side, abs(fwd))
             noise = math.hypot(2.0 * sigma / max(abs(fwd), 0.1), 0.03)      # camera scatter over the travel, and the heading offset
             if worst is None or abs(slip) / noise > abs(worst[0]) / worst[1]:
-                worst = (slip, noise, abs(fwd / (s.tp[w][-1] - s.tp[w][0]) * om), s.name)
+                worst = (slip, noise, abs(fwd / dt_span * om), s.name)
     return worst
 
 
@@ -988,6 +1521,13 @@ def draw(run, segs, noise, path):
         a.grid(True, color=GRID, linewidth=0.6)
         a.set_axisbelow(True)
     drive = [s for s in segs if s.kind != "still"] or segs
+    if not drive:
+        ax.text(0.5, 0.5, "No segments to plot", ha="center", va="center", transform=ax.transAxes, color=MUTED)
+        bx.text(0.5, 0.5, "No segments to plot", ha="center", va="center", transform=bx.transAxes, color=MUTED)
+        fig.suptitle(f"{run.name}: no segments recorded", x=0.01, ha="left", fontsize=12)
+        fig.savefig(path, dpi=110, facecolor=SURFACE)
+        plt.close(fig)
+        return
     for n, s in enumerate(drive):
         lab = lambda text: text if n == 0 else None
         ax.plot(*s.pxy, ".", color=C_MEAS, markersize=3, label=lab("camera (measured)"), zorder=2)
@@ -1001,7 +1541,11 @@ def draw(run, segs, noise, path):
 
     # Error over time, maneuvers set side by side. A running median over 9 fixes takes the camera's own
     # scatter out of the lines, so what is left is the replay being in the wrong place.
-    smooth = lambda e: np.median(np.lib.stride_tricks.sliding_window_view(np.pad(e, 4, mode="edge"), 9), axis=1)
+    smooth = lambda e: (
+        np.asarray(e, dtype=float)
+        if len(e) == 0
+        else np.median(np.lib.stride_tricks.sliding_window_view(np.pad(e, 4, mode="edge"), 9), axis=1)
+    )
     at, ticks = 0.0, []
     for n, s in enumerate(drive):
         t = s.tp - s.lo + at
@@ -1010,7 +1554,7 @@ def draw(run, segs, noise, path):
         ticks.append((at + 0.5 * (s.hi - s.lo), s.name))
         at += s.hi - s.lo + 0.4
         bx.axvline(at - 0.2, color=GRID, linewidth=0.8)
-    if np.isfinite(noise["pos"]):
+    if np.isfinite(noise["pos"]) and noise["pos"] > 1e-4:
         bx.axhline(noise["pos"] * 1.18, color=MUTED, linewidth=0.8)
         bx.text(at, noise["pos"] * 1.18, " camera\n noise", color=MUTED, va="center", fontsize=8)
     bx.set_yscale("log")
@@ -1068,7 +1612,7 @@ def simulator_table(res):
 
 def write_report(run, res, table, summary, overall, noise, extras, warnings, path):
     """report.md: what was measured, against what the simulator assumes."""
-    f = lambda v, n=3: "n/a" if v is None else f"{v:.{n}f}"
+    f = lambda v, n=3: "n/a" if (v is None or not np.isfinite(v)) else f"{v:.{n}f}"
     pm = lambda e, key="value", sk="sigma": ("not measured" if e[key] is None else
                                              f"{'>= ' if e['quality'] == 'bound' and e is not res.get('act_lag') else ''}"
                                              f"{'<= ' if e is res.get('act_lag') and e['quality'] == 'bound' else ''}"
@@ -1127,19 +1671,341 @@ def write_report(run, res, table, summary, overall, noise, extras, warnings, pat
     Path(path).write_text("\n".join(out) + "\n")
 
 
-def analyze(run_dir, use_imu=True, numbers=None, say=print):
-    """Analyse one run folder and write fit.json, replay.csv, replay.png and
-    report.md into it. Returns the contents of fit.json."""
+def build_summary(run, res, num, dyn, align, table, overall, noise, segs, warnings):
+    """Build the clean executive summary dict (saved to summary.json) and saw_policy.yaml patch."""
+    def _val(name, key="value"):
+        e = res.get(name)
+        return e[key] if isinstance(e, dict) else None
+
+    v_max_ratio = _val("v_max")
+    v_max_fts = v_max_ratio * V_MAX_FT if v_max_ratio is not None else None
+    v_max_mps = v_max_fts * FT_TO_M if v_max_fts is not None else None
+    rev_ratio = _val("reverse")
+    rev_fts = _val("reverse", "real") if rev_ratio is not None else None
+    rev_mps = rev_fts * FT_TO_M if rev_fts is not None else None
+    deadband = _val("deadband")
+
+    sp_dir = res.get("speeds_direct") or {"fwd": {}, "rev": {}}
+    fwd_fts = {k: round(v, 3) for k, v in sp_dir.get("fwd", {}).items()}
+    fwd_mps = {k: round(v * FT_TO_M, 3) for k, v in sp_dir.get("fwd", {}).items()}
+    rev_dir_fts = {k: round(v, 3) for k, v in sp_dir.get("rev", {}).items()}
+    rev_dir_mps = {k: round(v * FT_TO_M, 3) for k, v in sp_dir.get("rev", {}).items()}
+
+    yaw_gain_ratio = _val("yaw_gain")
+    yaw_rate_max_rps = yaw_gain_ratio * YAW_RATE_MAX if yaw_gain_ratio is not None else None
+    yaw_rate_max_dps = yaw_rate_max_rps * RAD_TO_DEG if yaw_rate_max_rps is not None else None
+    yaw_cap_ratio = _val("yaw")
+    yaw_cap_rps = yaw_cap_ratio * YAW_RATE_MAX if yaw_cap_ratio is not None else None
+    yaw_cap_dps = yaw_cap_rps * RAD_TO_DEG if yaw_cap_rps is not None else None
+    alpha_ratio = _val("alpha")
+    alpha_rps2 = alpha_ratio * ALPHA_MAX_RPS2 if alpha_ratio is not None else None
+    alpha_dps2 = alpha_rps2 * RAD_TO_DEG if alpha_rps2 is not None else None
+    lr_asym = _val("spin_left_right")
+    spin_dir = res.get("spin_rates_direct") or {"ccw": {}, "cw": {}}
+    ccw_rps = {k: round(v, 3) for k, v in spin_dir.get("ccw", {}).items()}
+    ccw_dps = {k: round(v * RAD_TO_DEG, 1) for k, v in spin_dir.get("ccw", {}).items()}
+    cw_rps = {k: round(v, 3) for k, v in spin_dir.get("cw", {}).items()}
+    cw_dps = {k: round(v * RAD_TO_DEG, 1) for k, v in spin_dir.get("cw", {}).items()}
+
+    a_model = dyn["model_a_max_fts2"] if dyn else None
+    a_cam = dyn["cam_a_peak_max_fts2"] if dyn else None
+    a_imu = dyn["imu_a_peak_max_fts2"] if dyn else None
+    a_brk_model = dyn["model_a_brake_fts2"] if dyn else None
+    a_brk_cam = dyn["cam_a_brake_fts2"] if dyn else None
+    a_brk_imu = dyn["imu_a_brake_fts2"] if dyn else None
+    tau_s = _val("tau")
+    t90_model = dyn["model_t_rise_90_s"] if dyn else None
+    t90_cam = dyn["cam_t_rise_90_s"] if dyn else None
+    grip_ratio = _val("grip")
+    grip_fts2 = grip_ratio * A_LONG_MAX_FT if grip_ratio is not None else None
+
+    act_lag = _val("act_lag")
+    obs_lag = _val("obs_lag")
+    total_lag = _val("delay_total")
+    lag_plus_tau = _val("lag_plus_tau")
+
+    pull_ratio = _val("pull")
+    pull_rps = _val("pull", "real")
+    bleed_ratio = _val("bleed")
+    slip_rad = _val("side_slip")
+
+    # Recommended saw_policy.yaml parameters (STRICTLY parameters declared in saw_policy.py;
+    # v_max_ft and yaw_trim_kp are NOT ROS parameters of saw_policy_node and are omitted here).
+    latency_patch = round(total_lag, 3) if total_lag is not None else 0.15
+    if act_lag is not None:
+        cmd_lat_patch = round(act_lag, 3)
+    elif total_lag is not None:
+        cmd_lat_patch = round(0.45 * total_lag, 3)
+    else:
+        cmd_lat_patch = 0.07
+    cmd_lat_patch = min(cmd_lat_patch, latency_patch)
+
+    arena_ft = run.meta.get("arena_ft")
+    non_bb = bool(
+        isinstance(arena_ft, (list, tuple))
+        and len(arena_ft) >= 2
+        and (abs(float(arena_ft[0]) - 48.0) > 0.5 or abs(float(arena_ft[1]) - 48.0) > 0.5)
+    )
+    patch = dict(
+        half_track_ft=round(run.half_track, 3),
+        latency_s=latency_patch,
+        cmd_latency_s=cmd_lat_patch,
+    )
+    # NEVER emit sign flips (gyro_sign / y_down) when treads are swapped (turn itself is reversed)!
+    if not align["treads_swapped_suspect"]:
+        patch["gyro_sign"] = float(align["gyro_sign_recommended"])
+        patch["y_down"] = bool(align["y_down_recommended"])
+    if non_bb:
+        patch["arena_width_ft"] = float(arena_ft[0])
+        patch["arena_height_ft"] = float(arena_ft[1])
+
+    outside = [n for n, r in table.items() if r["inside"] is False]
+    kinds = {k: sum(s.kind == k for s in segs) for k in ("still", "throttle", "spin", "arc", "free")}
+
+    return dict(
+        run=run.name,
+        source=run.source,
+        imu=run.has_imu,
+        imu_hz=round(run.imu_hz, 1) if np.isfinite(run.imu_hz) else None,
+        camera_hz=round(run.cam_hz, 1) if np.isfinite(run.cam_hz) else None,
+        maneuvers_count=len(segs),
+        maneuver_kinds=kinds,
+        linear_speed=dict(
+            v_max_fts=round(v_max_fts, 3) if v_max_fts is not None else None,
+            v_max_mps=round(v_max_mps, 3) if v_max_mps is not None else None,
+            v_max_ratio=round(v_max_ratio, 4) if v_max_ratio is not None else None,
+            v_max_sigma_fts=round(_val("v_max", "real_sigma"), 3) if _val("v_max", "real_sigma") is not None else None,
+            v_max_quality=_val("v_max", "quality"),
+            reverse_ratio=round(rev_ratio, 4) if rev_ratio is not None else None,
+            reverse_max_fts=round(rev_fts, 3) if rev_fts is not None else None,
+            reverse_max_mps=round(rev_mps, 3) if rev_mps is not None else None,
+            deadband=round(deadband, 4) if deadband is not None else None,
+            per_level_fwd_fts=fwd_fts,
+            per_level_fwd_mps=fwd_mps,
+            per_level_rev_fts=rev_dir_fts,
+            per_level_rev_mps=rev_dir_mps,
+        ),
+        linear_acceleration=dict(
+            a_max_model_fts2=round(a_model, 2) if a_model is not None else None,
+            a_max_model_mps2=round(a_model * FT_TO_M, 2) if a_model is not None else None,
+            a_max_model_g=round(a_model / G_FT, 2) if a_model is not None else None,
+            obs_top_throttle=dyn["obs_top_throttle"] if dyn else None,
+            a_max_cam_fts2=round(a_cam, 2) if a_cam is not None else None,
+            a_max_cam_mps2=round(a_cam * FT_TO_M, 2) if a_cam is not None else None,
+            a_max_imu_fts2=round(a_imu, 2) if a_imu is not None else None,
+            a_max_imu_mps2=round(a_imu * FT_TO_M, 2) if a_imu is not None else None,
+            imu_cam_accel_ratio=round(dyn["imu_cam_ratio"], 2) if (dyn and dyn.get("imu_cam_ratio")) else None,
+            tau_s=round(tau_s, 4) if tau_s is not None else None,
+            tau_sigma_s=round(_val("tau", "sigma"), 4) if _val("tau", "sigma") is not None else None,
+            t_rise_90_model_s=round(t90_model, 3) if t90_model is not None else None,
+            t_rise_90_cam_s=round(t90_cam, 3) if t90_cam is not None else None,
+            a_brake_model_fts2=round(a_brk_model, 2) if a_brk_model is not None else None,
+            a_brake_cam_fts2=round(a_brk_cam, 2) if a_brk_cam is not None else None,
+            a_brake_cam_mps2=round(a_brk_cam * FT_TO_M, 2) if a_brk_cam is not None else None,
+            a_brake_imu_fts2=round(a_brk_imu, 2) if a_brk_imu is not None else None,
+            grip_fts2=round(grip_fts2, 2) if grip_fts2 is not None else None,
+            grip_g=round(grip_fts2 / G_FT, 2) if grip_fts2 is not None else None,
+            grip_quality=_val("grip", "quality"),
+            per_step=dyn["per_step"] if dyn else [],
+        ),
+        turn_rate=dict(
+            yaw_rate_max_rps=round(yaw_rate_max_rps, 3) if yaw_rate_max_rps is not None else None,
+            yaw_rate_max_dps=round(yaw_rate_max_dps, 1) if yaw_rate_max_dps is not None else None,
+            yaw_gain_ratio=round(yaw_gain_ratio, 4) if yaw_gain_ratio is not None else None,
+            yaw_gain_quality=_val("yaw_gain", "quality"),
+            yaw_cap_rps=round(yaw_cap_rps, 3) if yaw_cap_rps is not None else None,
+            yaw_cap_dps=round(yaw_cap_dps, 1) if yaw_cap_dps is not None else None,
+            yaw_cap_quality=_val("yaw", "quality"),
+            alpha_rps2=round(alpha_rps2, 2) if alpha_rps2 is not None else None,
+            alpha_dps2=round(alpha_dps2, 1) if alpha_dps2 is not None else None,
+            alpha_ratio=round(alpha_ratio, 4) if alpha_ratio is not None else None,
+            alpha_quality=_val("alpha", "quality"),
+            left_right_asymmetry_pct=round(lr_asym * 100.0, 1) if lr_asym is not None else None,
+            per_level_ccw_rps=ccw_rps,
+            per_level_ccw_dps=ccw_dps,
+            per_level_cw_rps=cw_rps,
+            per_level_cw_dps=cw_dps,
+        ),
+        latency=dict(
+            act_lag_s=round(act_lag, 4) if act_lag is not None else None,
+            act_lag_quality=_val("act_lag", "quality"),
+            obs_lag_s=round(obs_lag, 4) if obs_lag is not None else None,
+            obs_lag_quality=_val("obs_lag", "quality"),
+            total_lag_s=round(total_lag, 4) if total_lag is not None else None,
+            total_lag_quality=_val("delay_total", "quality"),
+            lag_plus_tau_s=round(lag_plus_tau, 4) if lag_plus_tau is not None else None,
+            imu_acc_act_lag_s=round(dyn["imu_acc_act_lag_s"], 4) if (dyn and dyn.get("imu_acc_act_lag_s") is not None) else None,
+        ),
+        coupling=dict(
+            pull_rps=round(pull_rps, 4) if pull_rps is not None else None,
+            pull_ratio=round(pull_ratio, 4) if pull_ratio is not None else None,
+            bleed_ratio=round(bleed_ratio, 4) if bleed_ratio is not None else None,
+            grip_ratio=round(grip_ratio, 4) if grip_ratio is not None else None,
+            side_slip_rad=round(slip_rad, 4) if slip_rad is not None else None,
+            side_slip_deg=round(slip_rad * RAD_TO_DEG, 1) if slip_rad is not None else None,
+        ),
+        alignment_checks=align,
+        training_range_check=dict(
+            outside_params=outside,
+            all_inside=len(outside) == 0,
+            parameters={k: dict(measured=r["measured"], trains_over=r["trains_over"], inside=r["inside"],
+                                verdict=r["verdict"], suggest=r["suggest"]) for k, r in table.items()},
+        ),
+        saw_policy_patch=patch,
+        replay_overall=overall,
+        warnings=warnings,
+    )
+
+
+def format_saw_policy_patch(summary):
+    """Render ready-to-paste saw_policy.yaml parameter block (only valid saw_policy.py ROS params)."""
+    p = summary["saw_policy_patch"]
+    ls = summary["linear_speed"]
+    lat = summary["latency"]
+    al = summary["alignment_checks"]
+    lines = [
+        f"# Generated by SIM2REAL/analyze.py from run: {summary['run']}",
+        "# Paste these measured values into nemesis_policy_engine/config/saw_policy.yaml",
+    ]
+    if ls["v_max_fts"] is not None:
+        lines.append(
+            f"# Reference only (for auton_training/config.py, NOT a saw_policy.yaml param): "
+            f"measured top speed = {ls['v_max_fts']:.2f} ft/s ({ls['v_max_mps']:.2f} m/s)"
+        )
+    if al.get("treads_swapped_suspect"):
+        lines += [
+            "# WARNING: SWAPPED TREADS / REVERSED TURN DETECTED!",
+            "# Fix nemesis_control/tread_calibration.json (or swap L/R treads / reverse steering channel).",
+            "# Do NOT flip gyro_sign or y_down in saw_policy.yaml!",
+        ]
+    lines += [
+        "/**:",
+        "  ros__parameters:",
+        f"    half_track_ft: {p['half_track_ft']:.3f}",
+        f"    latency_s: {p['latency_s']:.3f}          # total cmd -> camera loop lag ({lat['total_lag_quality']})",
+        f"    cmd_latency_s: {p['cmd_latency_s']:.3f}      # cmd -> actuator lag ({lat['act_lag_quality']})",
+    ]
+    if "gyro_sign" in p:
+        lines.append(f"    gyro_sign: {p['gyro_sign']:+.1f}           # check: {al['gyro_sign_status']} ({al['gyro_votes']} votes)")
+    if "y_down" in p:
+        lines.append(f"    y_down: {'true' if p['y_down'] else 'false'}            # check: {al['y_down_status']} ({al['cam_arc_votes']} arc votes)")
+    if "arena_width_ft" in p:
+        lines.append(f"    arena_width_ft: {p['arena_width_ft']:.1f}     # test floor size from this run (0.0 for BattleBox)")
+        lines.append(f"    arena_height_ft: {p['arena_height_ft']:.1f}")
+    return "\n".join(lines) + "\n"
+
+
+def print_executive_summary(summary, patch_text, say=print):
+    """Print a crisp executive summary table to stdout."""
+    f = lambda v, fmt=".2f", na="n/a": na if v is None else format(v, fmt)
+    ls = summary["linear_speed"]
+    la = summary["linear_acceleration"]
+    tr = summary["turn_rate"]
+    lat = summary["latency"]
+    cp = summary["coupling"]
+    al = summary["alignment_checks"]
+    rc = summary["training_range_check"]
+    bar = "=" * 78
+
+    say(f"\n{bar}")
+    say(f"SIM2REAL CALIBRATION SUMMARY — {summary['run']}")
+    say(f"Sensors: camera {f(summary['camera_hz'], '.1f')} Hz | "
+        f"IMU {'ON @ ' + f(summary['imu_hz'], '.1f') + ' Hz' if summary['imu'] else 'OFF'} | "
+        f"maneuvers: {summary['maneuvers_count']} {summary['maneuver_kinds']}")
+    say(bar)
+
+    say("1. LINEAR SPEED & MAX SPEED")
+    say(f"   Max speed (v_max)    : {f(ls['v_max_fts'])} ft/s  ({f(ls['v_max_mps'])} m/s)  "
+        f"[sim share {f(ls['v_max_ratio'], '.3f')}, {ls['v_max_quality']}]")
+    say(f"   Reverse max speed    : {f(ls['reverse_max_fts'])} ft/s  ({f(ls['reverse_max_mps'])} m/s)  "
+        f"[reverse ratio {f(ls['reverse_ratio'], '.3f')}]")
+    say(f"   Throttle deadband    : {f(ls['deadband'], '.3f')} share of full throttle")
+    if ls["per_level_fwd_fts"] or ls["per_level_rev_fts"]:
+        fwd_s = ", ".join(f"{k}: {v:.2f} ft/s ({v * FT_TO_M:.2f} m/s)" for k, v in ls["per_level_fwd_fts"].items())
+        rev_s = ", ".join(f"{k}: {v:.2f} ft/s ({v * FT_TO_M:.2f} m/s)" for k, v in ls["per_level_rev_fts"].items())
+        if fwd_s:
+            say(f"   Steady fwd by level  : {fwd_s}")
+        if rev_s:
+            say(f"   Steady rev by level  : {rev_s}")
+
+    say("\n2. LINEAR ACCELERATION & RESPONSE")
+    say(f"   Peak accel (1.0 thr) : {f(la['a_max_model_fts2'], '.1f')} ft/s^2  ({f(la['a_max_model_mps2'], '.2f')} m/s^2, "
+        f"{f(la['a_max_model_g'], '.2f')} g)  [fitted plant]")
+    thr_tag = f"@{la['obs_top_throttle']:.2f}" if la.get("obs_top_throttle") is not None else "obs"
+    say(f"   Peak accel ({thr_tag:<5s})   : camera {f(la['a_max_cam_fts2'], '.1f')} ft/s^2 ({f(la['a_max_cam_mps2'], '.2f')} m/s^2) | "
+        f"IMU {f(la['a_max_imu_fts2'], '.1f')} ft/s^2 ({f(la['a_max_imu_mps2'], '.2f')} m/s^2)"
+        + (f"  [IMU/cam ratio {la['imu_cam_accel_ratio']:.2f}]" if la["imu_cam_accel_ratio"] is not None else ""))
+    say(f"   Time constant (tau)  : {f(la['tau_s'], '.3f')} s  |  0->90% rise: model {f(la['t_rise_90_model_s'], '.3f')} s, "
+        f"cam {f(la['t_rise_90_cam_s'], '.3f')} s")
+    say(f"   Braking decel ({thr_tag:<5s}): camera {f(la['a_brake_cam_fts2'], '.1f')} ft/s^2 ({f(la['a_brake_cam_mps2'], '.2f')} m/s^2) | "
+        f"IMU {f(la['a_brake_imu_fts2'], '.1f')} ft/s^2 | 1.0 model {f(la['a_brake_model_fts2'], '.1f')} ft/s^2")
+    say(f"   Traction limit (grip): {f(la['grip_fts2'], '.1f')} ft/s^2 ({f(la['grip_g'], '.2f')} g) [{la['grip_quality']}]")
+
+    say("\n3. TURN RATE & ANGULAR ACCELERATION")
+    say(f"   Max turn (yaw_gain)  : {f(tr['yaw_rate_max_rps'])} rad/s  ({f(tr['yaw_rate_max_dps'], '.1f')} deg/s)  "
+        f"[sim share {f(tr['yaw_gain_ratio'], '.3f')}, {tr['yaw_gain_quality']}]")
+    say(f"   Yaw cap              : {f(tr['yaw_cap_rps'])} rad/s  ({f(tr['yaw_cap_dps'], '.1f')} deg/s)  [{tr['yaw_cap_quality']}]")
+    say(f"   Angular accel (alpha): {f(tr['alpha_rps2'], '.1f')} rad/s^2 ({f(tr['alpha_dps2'], '.0f')} deg/s^2)  "
+        f"[sim share {f(tr['alpha_ratio'], '.3f')}, {tr['alpha_quality']}]")
+    say(f"   L/R spin asymmetry   : {f(tr['left_right_asymmetry_pct'], '+.1f')}%")
+    if tr["per_level_ccw_rps"] or tr["per_level_cw_rps"]:
+        ccw_s = ", ".join(f"{k}: {v:+.2f} rad/s ({v * RAD_TO_DEG:+.0f} deg/s)" for k, v in tr["per_level_ccw_rps"].items())
+        cw_s = ", ".join(f"{k}: {v:+.2f} rad/s ({v * RAD_TO_DEG:+.0f} deg/s)" for k, v in tr["per_level_cw_rps"].items())
+        if ccw_s:
+            say(f"   Steady CCW (left)    : {ccw_s}")
+        if cw_s:
+            say(f"   Steady CW  (right)   : {cw_s}")
+
+    say("\n4. LATENCY")
+    say(f"   Actuator lag (act)   : {f(lat['act_lag_s'], '.3f')} s  [{lat['act_lag_quality']}]"
+        + (f"  (IMU accel onset check: {lat['imu_acc_act_lag_s']:.3f} s)" if lat["imu_acc_act_lag_s"] is not None else ""))
+    say(f"   Camera lag   (obs)   : {f(lat['obs_lag_s'], '.3f')} s  [{lat['obs_lag_quality']}]")
+    say(f"   Total loop latency   : {f(lat['total_lag_s'], '.3f')} s  [{lat['total_lag_quality']}]  |  lag + tau: {f(lat['lag_plus_tau_s'], '.3f')} s")
+
+    say("\n5. COUPLING & ALIGNMENT CHECKS")
+    if al.get("treads_swapped_suspect"):
+        say("   [WARNING] SWAPPED TREADS / REVERSED TURN DETECTED — fix tread_calibration.json / swap treads;")
+        say("             do NOT flip gyro_sign or y_down in saw_policy.yaml!")
+    say(f"   gyro_sign check      : [{al['gyro_sign_status']}] -> recommended gyro_sign: {al['gyro_sign_recommended']:+.1f} "
+        f"(votes {al['gyro_votes']}, quat/gyro match: {al['gyro_quat_consistent']})")
+    say(f"   y_down / frame check : [{al['y_down_status']}] -> recommended y_down: {'true' if al['y_down_recommended'] else 'false'} "
+        f"(arc votes {al['cam_arc_votes']}, cam/IMU match: {al['cam_vs_imu_votes']})")
+    if al["accel_z_median_mps2"] is not None:
+        say(f"   IMU gravity (accel_z): {al['accel_z_median_mps2']:+.2f} m/s^2")
+    say(f"   Alignment diagnosis  : {al['diagnosis']}")
+    say(f"   Pull / Bleed / Slip  : pull {f(cp['pull_rps'], '+.3f')} rad/s ({f(cp['pull_ratio'], '+.3f')}) | "
+        f"bleed {f(cp['bleed_ratio'], '.3f')} | side_slip {f(cp['side_slip_deg'], '+.1f')} deg")
+
+    say("\n6. AUTON_TRAINING / CONFIG.PY (SAW_DR) RANGE CHECK")
+    if rc["outside_params"]:
+        say(f"   [ALERT] OUTSIDE RL TRAINING DOMAIN: {', '.join(rc['outside_params'])}")
+        for name in rc["outside_params"]:
+            r = rc["parameters"][name]
+            say(f"     - {name:<16s}: measured {f(r['measured'], '.3f')} vs trains_over [{r['trains_over'][0]:g}, {r['trains_over'][1]:g}] "
+                f"({r['verdict']}) -> suggest [{r['suggest'][0]:g}, {r['suggest'][1]:g}]")
+    else:
+        say("   [PASS] All measured parameters fall inside auton_training/config.py SAW_DR ranges.")
+
+    say("\n7. READY-TO-PASTE saw_policy.yaml BLOCK (also saved to saw_policy_patch.yaml)")
+    for line in patch_text.strip().splitlines():
+        say("   " + line)
+    say(bar + "\n")
+
+
+def analyze(run_dir, use_imu=True, numbers=None, say=print, print_summary=True):
+    """Analyse one run folder and write fit.json, summary.json, saw_policy_patch.yaml,
+    replay.csv, replay.png and report.md into it. Returns the contents of fit.json."""
     run = load_run(run_dir, use_imu)
     segs = find_segments(run)
     kinds = {k: sum(s.kind == k for s in segs) for k in ("still", "throttle", "spin", "arc", "free")}
-    say(f"{run.name}: {len(segs)} maneuvers {kinds}, IMU {'yes' if run.has_imu else 'no'}")
+    imu_str = f"yes ({run.imu_hz:.1f} Hz)" if (run.has_imu and np.isfinite(run.imu_hz)) else ("yes" if run.has_imu else "no")
+    say(f"{run.name}: {len(segs)} maneuvers {kinds}, IMU {imu_str}")
     prior = dict(NOMINAL)
     if numbers:
         earlier = json.loads(Path(numbers).read_text())
         prior.update({k: v for k, v in earlier["plant"].items() if k in NOMINAL})
         prior.update({k: earlier["delays"][k] for k in ("d_cam", "d_imu")})
-    res, num, noise, warnings = fit_run(run, segs, prior, say)
+    res, num, noise, dyn, align, warnings = fit_run(run, segs, prior, say)
     for w in warnings:
         say("  WARNING: " + w)
     both_replays(run, segs, num)
@@ -1157,28 +2023,41 @@ def analyze(run_dir, use_imu=True, numbers=None, say=print):
                                      note=(f"At {accel:.0f} ft/s^2 of sideways acceleration ({accel / 32.174:.2f} g). " +
                                            ("The robot slides in its arcs." if seen else "No slip shown: this is within what "
                                             "camera noise, the heading offset and the two delays can fake.")))
-    rows, summary = replay(run, segs, num)
-    drive = [m for m in summary if m["kind"] != "still"] or summary
-    w = np.array([m["seconds"] for m in drive])
-    overall = {k: float(np.average([m[k] for m in drive], weights=w)) if "typical" in k else float(max(m[k] for m in drive))
-               for k in ("fit_typical_ft", "fit_worst_ft", "nominal_typical_ft", "nominal_worst_ft")}
+    rows, summary_per_m = replay(run, segs, num)
+    drive = [m for m in summary_per_m if m["kind"] != "still"] or summary_per_m
+    if drive:
+        w = np.array([max(m["seconds"], 0.01) for m in drive])
+        overall = {k: float(np.average([m[k] for m in drive], weights=w)) if "typical" in k else float(max(m[k] for m in drive))
+                   for k in ("fit_typical_ft", "fit_worst_ft", "nominal_typical_ft", "nominal_worst_ft")}
+    else:
+        overall = {k: None for k in ("fit_typical_ft", "fit_worst_ft", "nominal_typical_ft", "nominal_worst_ft")}
     table = simulator_table(res)
+    summary_obj = build_summary(run, res, num, dyn, align, table, overall, noise, segs, warnings)
+    patch_text = format_saw_policy_patch(summary_obj)
+
     fit = dict(run=run.name, source=run.source, imu=run.has_imu, analysed=time.strftime("%Y-%m-%d %H:%M:%S"),
                numbers=res, plant={k: float(num[k]) for k in NOMINAL}, delays=dict(d_cam=num["d_cam"], d_imu=num["d_imu"]),
-               simulator=table, replay=dict(overall=overall, per_maneuver=summary), warnings=warnings,
+               linear_dynamics=dyn, alignment=align, saw_policy_patch=summary_obj["saw_policy_patch"],
+               simulator=table, replay=dict(overall=overall, per_maneuver=summary_per_m), warnings=warnings,
                truth=run.meta.get("truth"))
     d = run.dir
     (d / "fit.json").write_text(json.dumps(fit, indent=2))
+    (d / "summary.json").write_text(json.dumps(summary_obj, indent=2) + "\n")
+    (d / "saw_policy_patch.yaml").write_text(patch_text)
     with open(d / "replay.csv", "w", newline="") as fh:
         wr = csv.writer(fh)
         wr.writerow(["t", "maneuver", "kind", "x_ft", "y_ft", "heading_imu_rad", "x_fit", "y_fit", "heading_fit", "err_fit_ft",
                      "x_nominal", "y_nominal", "heading_nominal", "err_nominal_ft"])
         wr.writerows([[f"{v:.4f}" if isinstance(v, float) else v for v in r] for r in rows])
     draw(run, segs, noise, d / "replay.png")
-    write_report(run, res, table, summary, overall, noise, extras, warnings, d / "report.md")
-    say(f"  replay: fitted typically {overall['fit_typical_ft']:.2f} ft off (worst {overall['fit_worst_ft']:.2f}), "
-        f"nominal {overall['nominal_typical_ft']:.2f} ft (worst {overall['nominal_worst_ft']:.2f})")
-    say(f"  wrote fit.json, replay.csv, replay.png, report.md in {d}")
+    extras.append(f"Alignment check: {align['diagnosis']}")
+    write_report(run, res, table, summary_per_m, overall, noise, extras, warnings, d / "report.md")
+    if overall["fit_typical_ft"] is not None and np.isfinite(overall["fit_typical_ft"]):
+        say(f"  replay: fitted typically {overall['fit_typical_ft']:.2f} ft off (worst {overall['fit_worst_ft']:.2f}), "
+            f"nominal {overall['nominal_typical_ft']:.2f} ft (worst {overall['nominal_worst_ft']:.2f})")
+    say(f"  wrote fit.json, summary.json, saw_policy_patch.yaml, replay.csv, replay.png, report.md in {d}")
+    if print_summary:
+        print_executive_summary(summary_obj, patch_text, say=say)
     return fit
 
 
@@ -1259,7 +2138,8 @@ def make_run(folder, truth, seed):
                         true_imu["heading_rad"][i] + yaw_zero + 0.002 * tt + rng.normal(0, truth["hdg_noise"]),
                         true_imu["omega_rps"][i] + truth["gyro_bias"] + rng.normal(0, truth["gyro_noise"]),
                         accel[i] + rng.normal(0, 0.3),
-                        true_imu["v_fts"][i] * true_imu["omega_rps"][i] * 0.3048 + rng.normal(0, 0.3)))
+                        true_imu["v_fts"][i] * true_imu["omega_rps"][i] * 0.3048 + rng.normal(0, 0.3),
+                        9.80665 + rng.normal(0, 0.05)))
         clock = end + 4.5
 
     def write(name, header, rows):
@@ -1271,7 +2151,7 @@ def make_run(folder, truth, seed):
     write("events.csv", ["t", "event", "maneuver", "detail"], events)
     write("position.csv", ["t", "t_stamp", "x_ft", "y_ft", "coasting"], sorted(cam))
     write("opponent.csv", ["t", "t_stamp", "x_ft", "y_ft", "coasting"], [])
-    write("imu.csv", ["t", "t_stamp", "yaw_rad", "gyro_z", "accel_x", "accel_y"], imu)
+    write("imu.csv", ["t", "t_stamp", "yaw_rad", "gyro_z", "accel_x", "accel_y", "accel_z"], imu)
     (folder / "meta.json").write_text(json.dumps(dict(
         name=folder.name, started=t0, source="fake", arena_ft=[48, 48],
         maneuvers=[dict(name=a, detail=b) for a, b, _ in drives],
@@ -1337,10 +2217,11 @@ def selftest(seeds, keep=None):
         make_run(folder, truth, seed)
         bare = base / f"selftest_{seed}_no_imu"
         shutil.copytree(folder, bare, dirs_exist_ok=True)
-        (bare / "imu.csv").write_text("t,t_stamp,yaw_rad,gyro_z,accel_x,accel_y\n")
+        (bare / "imu.csv").write_text("t,t_stamp,yaw_rad,gyro_z,accel_x,accel_y,accel_z\n")
         print(f"\n=== selftest seed {seed}: camera noise {truth['pos_noise']:.2f} ft, {truth['dropout'] * 100:.0f}% of frames dropped ===")
         started = time.time()
-        fits = {"with IMU": analyze(folder), "no IMU (path only)": analyze(bare)}
+        fits = {"with IMU": analyze(folder, print_summary=False),
+                "no IMU (path only)": analyze(bare, print_summary=False)}
         print(f"  ({time.time() - started:.0f} s)\n")
         rows += [(seed,) + r for r in compare(truth, fits)]
         if not keep:

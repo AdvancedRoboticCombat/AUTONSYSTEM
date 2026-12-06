@@ -65,9 +65,9 @@ SOFT_TYPES   = (TURRET, EVADER)
 
 # Share of each tactic. Early training sees the simple ones; the full mix is
 # reached at p = MIX_FULL_AT.
-MIX_EARLY = {TURRET: .20, PURSUER: .35, CHARGER: .20, WEAVER: .10, EVADER: .15}
-MIX_FULL  = {TURRET: .08, PURSUER: .20, CHARGER: .20, FEINTER: .10,
-             FLANKER: .14, WEAVER: .08, EVADER: .08, PINNER: .12}
+MIX_EARLY = {CHARGER: .40, TURRET: .25, PURSUER: .20, FEINTER: .10, PINNER: .05}
+MIX_FULL  = {CHARGER: .30, TURRET: .14, PURSUER: .22, FEINTER: .14,
+             PINNER: .12, FLANKER: .05, WEAVER: .03}
 MIX_FULL_AT = 0.4
 
 # ─── Driver skill: (range at p=0, range at p=1) ───────────────────────────
@@ -106,17 +106,17 @@ CLASSIC = dict(REACT_S=REACT_S, LEAD=LEAD, AIM_SIGMA=AIM_SIGMA, THROTTLE=THROTTL
 # weapon to weapon, so the only way in is round the side, and the first level
 # has to leave that way open for it to be found.
 SHARP = dict(
-    REACT_S       = ((0.75, 1.20), (0.15, 0.30)),
-    LEAD          = ((0.00, 0.10), (0.35, 0.85)),
-    AIM_SIGMA     = ((0.15, 0.30), (0.03, 0.08)),
-    THROTTLE      = ((0.50, 0.70), (0.90, 1.00)),
+    REACT_S       = ((0.32, 0.55), (0.15, 0.28)),
+    LEAD          = ((0.15, 0.35), (0.45, 0.88)),
+    AIM_SIGMA     = ((0.06, 0.15), (0.02, 0.06)),
+    THROTTLE      = ((0.70, 0.88), (0.92, 1.00)),
     SPEED_RATIO   = ((0.40, 0.60), (0.70, 1.50)),   # ours is 15.4 mph; heavyweights list 9 to 12 (slow), 15 to 20, a few 22+
-    AGILITY_RATIO = ((0.30, 0.50), (0.75, 1.15)),
-    STEER_GAIN    = ((0.40, 0.70), (0.75, 1.00)),
-    AIM_BIAS      = (0.15, 0.03),
-    LAPSE_HZ      = (0.40, 0.05),
+    AGILITY_RATIO = ((0.45, 0.70), (0.75, 1.15)),
+    STEER_GAIN    = ((0.60, 0.85), (0.80, 1.00)),
+    AIM_BIAS      = (0.08, 0.02),
+    LAPSE_HZ      = (0.12, 0.02),
     MAX_EDGE      = 1.25,
-    REACT_FLOOR_S = 0.15,
+    REACT_FLOOR_S = 0.14,
 )
 # How good the best of them are. Level p of the sharp field draws its drivers
 # at p x SHARP_TOP of the scale above, so at 0.7 the top level is what 0.7
@@ -124,24 +124,22 @@ SHARP = dict(
 # of 0.15 to 0.30, and are up to 1.23x our speed instead of 1.5x. The team
 # asked for drivers "a little worse" (2026-11-10). The tactic mix still
 # follows p itself.
-SHARP_TOP = 0.70
-NO_WEAKNESS_AT_P1 = 0.50          # share dealt no weakness at p = 1 (none at p = 0)
-GUARD_SHARE       = (0.00, 0.90)  # share that guard, p = 0 -> p = 1
+SHARP_TOP = 0.80
+NO_WEAKNESS_AT_P1 = 0.65          # share dealt no weakness at p = 1 (none at p = 0)
+GUARD_SHARE       = (0.20, 0.92)  # share that guard, p = 0 -> p = 1
 GUARD_FT          = 9.0           # they guard when we are this close ...
 GUARD_RAD         = 1.0           # ... and this far off their nose (57 deg)
 # A blade that is not up to speed does no damage (config.DR_BITE_FLOOR), so a
 # driver who knows their robot gets clear after a hit and lets it spin up.
-RESPIN_SHARE      = (0.00, 0.85)  # share that do, p = 0 -> p = 1. The rest come straight back in with a slow blade.
-RESPIN_AT         = (0.65, 0.90)  # they wait until the blade is back to this share of full speed
+RESPIN_SHARE      = (0.45, 0.92)  # share that do, p = 0 -> p = 1. Smart drivers wait for weapon spin-up.
+RESPIN_AT         = (0.70, 0.92)  # they wait until the blade is back to this share of full speed
 RESPIN_FT         = 10.0          # backing away while we are within this, standing with their nose on us beyond it
-# The first sharp levels also meet drifters that carry a weapon. They wander
-# without regard for us, so their nose is where they are going: the plainest
-# case of "come in from where the weapon is not". Gone by p = MIX_FULL_AT.
-SHARP_MIX_EARLY = {DRIFTER: .30, TURRET: .14, PURSUER: .25, CHARGER: .14, WEAVER: .07, EVADER: .10}
+# Early sharp levels start right away with point-and-shoot combat styles (square up, pivot flat, shoot).
+SHARP_MIX_EARLY = {CHARGER: .40, TURRET: .25, PURSUER: .20, FEINTER: .10, PINNER: .05}
 
 # ─── Fixed driver constants (randomized per fight in sharp mode) ──────────
 OU_AIM_TAU      = 0.30     # s, how long an aim error persists
-PAUSE_HZ        = 0.03     # per second, chance of stopping to reassess
+PAUSE_HZ        = 0.008    # per second, rare brief reassess (smart drivers stay active)
 KILL_RADIUS     = 5.0      # ft, inside this they steer at us, not at the lead point
 AVOID_MARGIN    = 2.5      # ft, start steering off a wall or hazard this far out
 STEER_KP        = 8.0      # 1/s, proportional steering gain near zero error
@@ -247,13 +245,14 @@ class OpponentMixture:
 
     # ── Reset ─────────────────────────────────────────────────────────────
 
-    def reset(self, idx, p, drills, ox, oy, selfplay_frac=0.0, types_override=None):
+    def reset(self, idx, p, drills, ox, oy, selfplay_frac=0.0, types_override=None, sharp_scale=None):
         """Deal a new individual into each slot in ``idx``: type, skill, the
         one weakness, tactic parameters, and a clean behaviour state.
 
         ``p`` is a float, or a (k,) tensor with one level per slot (the saw
         rules). ``types_override`` (k,) long pins the type where it is >= 0
-        (saw_field's Traves-like tactics); ``forced_types`` still wins."""
+        (saw_field's Traves/JackPot tactics); ``forced_types`` still wins.
+        ``sharp_scale`` (k,) float optionally overrides SHARP_TOP per slot."""
         k = idx.numel()
         if k == 0:
             return
@@ -281,7 +280,8 @@ class OpponentMixture:
         # Skill at this curriculum level
         S = SHARP if self.sharp else CLASSIC
         if self.sharp:
-            p = p * SHARP_TOP        # the tactic mix above went by the level; how good they are goes by this
+            scale = SHARP_TOP if sharp_scale is None else sharp_scale
+            p = (p * scale).clamp(0.0, 1.0) if torch.is_tensor(p * scale) else min(1.0, max(0.0, p * scale))
         react    = _skill(k, S["REACT_S"], p)
         lead     = _skill(k, S["LEAD"], p)
         aim_sig  = _skill(k, S["AIM_SIGMA"], p)
@@ -335,13 +335,13 @@ class OpponentMixture:
         self.throttle[idx], self.lapse_hz[idx] = throttle, lapse_hz
         self.speed_ratio[idx], self.agility_ratio[idx] = speed, agility
         self.delay[idx] = (react / CTRL_DT).round().long().clamp(1, _RING - VEL_SLOTS - 1)
-        self.turn_floor[idx] = _U(k, 0.0, 0.5)   # 0 stops to pivot, 0.5 swings a wide arc
+        self.turn_floor[idx] = _U(k, 0.0, 0.12)  # point-and-shoot: ease off forward drive to pivot flat, then gun it
         self.steer[idx] = _skill(k, S["STEER_GAIN"], p)
 
         # Tactic parameters (drawn for every slot; each tactic reads its own)
-        snap = torch.rand(k, device=DEVICE) < 0.2            # some chargers barely telegraph
-        self.aim_time[idx]     = _U(k, 0.35, 1.2) * torch.where(snap, 0.15, 1.0)
-        self.track[idx]        = _U(k, 0.2, 1.0)             # steering authority mid-charge
+        snap = torch.rand(k, device=DEVICE) < 0.35           # crisp point-and-shoot chargers
+        self.aim_time[idx]     = _U(k, 0.22, 0.75) * torch.where(snap, 0.25, 1.0)
+        self.track[idx]        = _U(k, 0.15, 0.45)           # committed straight charge (gyro limits mid-charge curve)
         self.recover_t[idx]    = recover
         self.feint_p[idx]      = torch.where(types == FEINTER, _U(k, 0.3, 0.6), 0.0)
         self.lunge_range[idx]  = _U(k, 6.5, 10.0)
@@ -567,8 +567,8 @@ class OpponentMixture:
             authority = torch.where(winding, 1.0, authority)
         rate  = torch.minimum(torch.sqrt(1.4 * alpha * err.abs()), self.steer_kp * err.abs()) * self.steer
         omega = torch.sign(err) * torch.minimum(rate, par.yaw_cap * authority)
-        # Ease off the throttle while pointed the wrong way
-        aligned  = torch.cos(err).clamp(min=0.0) ** 1.5
+        # Point-and-shoot throttle discipline: pivot flat until lined up, then punch full throttle
+        aligned  = torch.cos(err).clamp(min=0.0) ** 3.5
         throttle = torch.where(u > 0, u * (self.turn_floor + (1.0 - self.turn_floor) * aligned), u)
 
         parked   = T == DUMMY

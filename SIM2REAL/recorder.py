@@ -23,6 +23,7 @@ import csv
 import json
 import math
 import os
+import signal
 import time
 from pathlib import Path
 
@@ -42,7 +43,7 @@ COLUMNS = {
     "events": ["t", "event", "maneuver", "detail"],
     "position": ["t", "t_stamp", "x_ft", "y_ft", "coasting"],
     "opponent": ["t", "t_stamp", "x_ft", "y_ft", "coasting"],
-    "imu": ["t", "t_stamp", "yaw_rad", "gyro_z", "accel_x", "accel_y"],
+    "imu": ["t", "t_stamp", "yaw_rad", "gyro_z", "accel_x", "accel_y", "accel_z"],
 }
 
 
@@ -57,8 +58,9 @@ def policy_meta(params_file, note):
     half_track = float(p.get("half_track_ft", 1.48))
     return dict(
         arena_ft=[width, height] if width and height else battlebox()[0],
-        mixer=dict(half_track_ft=half_track, tread_k=tread_k(half_track)),
-        limits=dict(stale_s=float(p.get("stale_s", 1.0)), policy=True),
+        mixer=dict(half_track_ft=half_track, tread_k=tread_k(half_track),
+                   v_max_ft=float(p.get("v_max_ft", 15.5))),
+        limits=dict(stale_s=float(p.get("stale_s", p.get("own_stale_s", 1.0))), policy=True),
         maneuvers=[dict(name="policy", kind="policy", params=str(params_file), checkpoint=p.get("checkpoint", ""),
                         note=note)])
 
@@ -85,7 +87,7 @@ class Recorder(Node):
         self.create_subscription(String, "/sim2real/events", self._on_event, latched(1000))
         self.create_subscription(String, "/sim2real/session", self._on_session, latched())
         self.create_subscription(String, "/sim2real/truth", self._on_truth, latched())
-        self.create_timer(0.5, self._flush)
+        self.create_timer(0.25, self._flush)
         self.create_timer(10.0, self._report)
         print(f"[recorder] writing {self.folder}", flush=True)
 
@@ -111,10 +113,16 @@ class Recorder(Node):
     def _on_imu(self, msg):
         q = msg.orientation
         yaw = math.nan                         # no usable orientation in the message
-        if 0.9 < math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z) < 1.1:
-            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
-        self._row("imu", f"{time.time():.6f}", f"{_stamp(msg):.6f}", f"{yaw:.5f}", f"{msg.angular_velocity.z:.5f}",
-                  f"{msg.linear_acceleration.x:.4f}", f"{msg.linear_acceleration.y:.4f}")
+        if all(math.isfinite(v) for v in (q.w, q.x, q.y, q.z)):
+            norm = math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z)
+            if 0.9 < norm < 1.1:
+                yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        gz = float(msg.angular_velocity.z)
+        ax = float(msg.linear_acceleration.x)
+        ay = float(msg.linear_acceleration.y)
+        az = float(msg.linear_acceleration.z)
+        self._row("imu", f"{time.time():.6f}", f"{_stamp(msg):.6f}", f"{yaw:.5f}", f"{gz:.5f}",
+                  f"{ax:.4f}", f"{ay:.4f}", f"{az:.4f}")
 
     def _on_override(self, msg):
         if bool(msg.data) != self.override:
@@ -150,7 +158,18 @@ class Recorder(Node):
 
     def close(self):
         self._report()
+        self.meta["ended"] = time.time()
+        self.meta["row_counts"] = dict(self.count)
+        try:
+            self._write_meta()
+        except Exception:
+            pass
         for f in self.files.values():
+            try:
+                f.flush()
+                os.fsync(f.fileno())
+            except Exception:
+                pass
             f.close()
 
 
@@ -169,6 +188,10 @@ def main():
     meta = dict(name=args.name, started=started, source=args.source, arena_ft=None, maneuvers=[], mixer=None, limits=None)
     if args.policy_params:
         meta.update(policy_meta(args.policy_params, args.note))
+
+    def _on_term(_signum, _frame):
+        raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM, _on_term)
 
     rclpy.init()
     node = Recorder(folder, meta)

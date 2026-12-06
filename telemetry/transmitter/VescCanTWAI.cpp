@@ -1,213 +1,230 @@
 #include "VescCanTWAI.h"
 
-VescCanTWAI::VescCanTWAI() {
-  // Initialize telemetry variables
-  inpVoltage = 0.0;
-  dutyCycleNow = 0.0;
-  avgInputCurrent = 0.0;
-  avgMotorCurrent = 0.0;
-  tempFET = 0.0;
-  tempMotor = 0.0;
-  erpm = 0;
-  WattHours = 0;
-  rxId = 0;
-  len = 0;
-  isInitialized = false;
+namespace {
+const uint8_t VESC_CAN_PACKET_STATUS = 9;
+const uint32_t MOTOR_ID_REUSE_TIMEOUT_MS = 2000;
 }
 
-bool VescCanTWAI::initialize(gpio_num_t tx_pin, gpio_num_t rx_pin, uint32_t bitrate) {
-  // Configure TWAI with specified TX/RX pins
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(tx_pin, rx_pin, TWAI_MODE_NORMAL);
-  
-  // Set timing rate based on bitrate parameter (default 500kbps for VESC)
-  twai_timing_config_t t_config;
-  switch(bitrate) {
+VescCanTWAI::VescCanTWAI()
+    : rxId(0),
+      len(0),
+      dutyCycleNow(0.0f),
+      avgMotorCurrent(0.0f),
+      erpm(0),
+      isInitialized(false) {
+  memset(rxBuf, 0, sizeof(rxBuf));
+  for (uint8_t i = 0; i < MAX_MOTORS; ++i) {
+    motorIds[i] = 0xFF;
+    motorErpm[i] = 0;
+    motorLastSeenMs[i] = 0;
+  }
+}
+
+bool VescCanTWAI::initialize(gpio_num_t tx_pin, gpio_num_t rx_pin,
+                             uint32_t bitrate) {
+  twai_general_config_t general_config =
+      TWAI_GENERAL_CONFIG_DEFAULT(tx_pin, rx_pin, TWAI_MODE_NORMAL);
+
+  twai_timing_config_t timing_config;
+  switch (bitrate) {
     case 250:
-      t_config = TWAI_TIMING_CONFIG_250KBITS();
+      timing_config = TWAI_TIMING_CONFIG_250KBITS();
       break;
     case 500:
-      t_config = TWAI_TIMING_CONFIG_500KBITS();
+      timing_config = TWAI_TIMING_CONFIG_500KBITS();
       break;
     case 1000:
-      t_config = TWAI_TIMING_CONFIG_1MBITS();
+      timing_config = TWAI_TIMING_CONFIG_1MBITS();
       break;
     default:
-      t_config = TWAI_TIMING_CONFIG_500KBITS();
+      Serial.printf("Unsupported CAN bitrate %lu kbit/s\n",
+                    static_cast<unsigned long>(bitrate));
+      return false;
   }
-  
-  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
-  if (twai_driver_install(&g_config, &t_config, &f_config) != ESP_OK) {
-    Serial.println("VESC CAN: driver install failed");
+  twai_filter_config_t filter_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&general_config, &timing_config, &filter_config) !=
+      ESP_OK) {
+    Serial.println("VESC CAN: TWAI driver install failed");
     return false;
   }
 
   if (twai_start() != ESP_OK) {
-    Serial.println("VESC CAN: start failed");
+    Serial.println("VESC CAN: TWAI start failed");
+    twai_driver_uninstall();
     return false;
   }
 
-  Serial.println("VESC CAN: initialized successfully");
   isInitialized = true;
+  Serial.println("VESC CAN: passive status-frame listener started");
   return true;
 }
 
 void VescCanTWAI::spin() {
-  if (!isInitialized) {
-    return; // Not initialized yet
-  }
-  
   if (!get_frame()) {
-    return; // No message received
+    return;
   }
 
-  // Process VESC CAN messages based on ID
-  if (rxId == 0x8000090A) {
-    dutyCycleNow = process_data_frame_vesc('D', rxBuf[6], rxBuf[7]);
-    avgMotorCurrent = process_data_frame_vesc('C', rxBuf[4], rxBuf[5]);
-    
-    // Process ERPM (4 bytes, big endian)
-    unsigned char erpmvals[4];
-    erpmvals[0] = rxBuf[3];
-    erpmvals[1] = rxBuf[2];
-    erpmvals[2] = rxBuf[1];
-    erpmvals[3] = rxBuf[0];
-    erpm = *(long *)erpmvals;
-  }
-  
-  if (rxId == 0x80000F0A) {
-    // Process Watt Hours (4 bytes, big endian)
-    unsigned char WHvals[4];
-    WHvals[0] = rxBuf[3];
-    WHvals[1] = rxBuf[2];
-    WHvals[2] = rxBuf[1];
-    WHvals[3] = rxBuf[0];
-    WattHours = *(long *)WHvals;
-  }
-  
-  if (rxId == 0x8000100A) {
-    tempFET = process_data_frame_vesc('F', rxBuf[0], rxBuf[1]);
-    tempMotor = process_data_frame_vesc('T', rxBuf[2], rxBuf[3]);
-    avgInputCurrent = process_data_frame_vesc('I', rxBuf[4], rxBuf[5]);
-  }
-  
-  if (rxId == 0x80001B0A) {
-    char receivedByte[4];
-    sprintf(receivedByte, "%02X%02X", rxBuf[4], rxBuf[5]);
-    inpVoltage = hex2int(receivedByte) * 0.1;
-  }
-
-  // Uncomment to see raw CAN messages
-  // print_raw_can_data();
+  process_status_frame();
 }
 
 bool VescCanTWAI::get_frame(uint32_t timeout_ms) {
   if (!isInitialized) {
-    return false; // Not initialized yet
+    return false;
   }
-  
-  twai_message_t message;
-  
-  esp_err_t result = twai_receive(&message, pdMS_TO_TICKS(timeout_ms));
-  
-  if (result == ESP_OK) {
-    // Populate class variables with received data
-    rxId = message.identifier;
-    len = message.data_length_code;
-    
-    for (int i = 0; i < len && i < 8; i++) {
-      rxBuf[i] = message.data[i];
+
+  twai_message_t message = {};
+  if (twai_receive(&message, pdMS_TO_TICKS(timeout_ms)) != ESP_OK) {
+    return false;
+  }
+
+  rxId = message.identifier;
+  len = message.data_length_code;
+  memset(rxBuf, 0, sizeof(rxBuf));
+  for (uint8_t i = 0; i < len && i < sizeof(rxBuf); ++i) {
+    rxBuf[i] = message.data[i];
+  }
+
+  if (!message.extd || message.rtr) {
+    len = 0;
+    return false;
+  }
+
+  return true;
+}
+
+void VescCanTWAI::process_status_frame() {
+  const uint8_t packet_type = static_cast<uint8_t>((rxId >> 8) & 0xFF);
+  const uint8_t controller_id = static_cast<uint8_t>(rxId & 0xFF);
+  if (packet_type != VESC_CAN_PACKET_STATUS || controller_id == 0xFF ||
+      len != 8) {
+    return;
+  }
+
+  const int32_t reported_erpm = decodeSigned32(rxBuf);
+  const uint16_t current_raw =
+      (static_cast<uint16_t>(rxBuf[4]) << 8) | rxBuf[5];
+  const uint16_t duty_raw =
+      (static_cast<uint16_t>(rxBuf[6]) << 8) | rxBuf[7];
+  const int32_t current_tenths = (current_raw & 0x8000)
+                                     ? static_cast<int32_t>(current_raw) - 0x10000
+                                     : current_raw;
+  const int32_t duty_thousandths = (duty_raw & 0x8000)
+                                       ? static_cast<int32_t>(duty_raw) - 0x10000
+                                       : duty_raw;
+
+  int8_t slot = -1;
+  int8_t stale_slot = -1;
+  const uint32_t now_ms = millis();
+  for (uint8_t i = 0; i < MAX_MOTORS; ++i) {
+    if (motorIds[i] == controller_id) {
+      slot = static_cast<int8_t>(i);
+      break;
     }
-    
-    return true;
+    if (slot < 0 && motorIds[i] == 0xFF) {
+      slot = static_cast<int8_t>(i);
+    }
+    if (motorIds[i] != 0xFF && stale_slot < 0 &&
+        now_ms - motorLastSeenMs[i] > MOTOR_ID_REUSE_TIMEOUT_MS) {
+      stale_slot = static_cast<int8_t>(i);
+    }
   }
-  
-  return false; // No message or error
+
+  if (slot < 0) {
+    slot = stale_slot;
+  }
+  if (slot < 0) {
+    return;
+  }
+
+  const bool newly_discovered = motorIds[slot] != controller_id;
+  motorIds[slot] = controller_id;
+  motorErpm[slot] = reported_erpm;
+  motorLastSeenMs[slot] = now_ms;
+  if (newly_discovered) {
+    Serial.printf("Discovered VESC CAN ID %u\n", controller_id);
+  }
+
+  erpm = reported_erpm;
+  avgMotorCurrent = current_tenths * 0.1f;
+  dutyCycleNow = duty_thousandths * 0.001f;
+}
+
+int32_t VescCanTWAI::decodeSigned32(const uint8_t *data) const {
+  const uint32_t raw = (static_cast<uint32_t>(data[0]) << 24) |
+                       (static_cast<uint32_t>(data[1]) << 16) |
+                       (static_cast<uint32_t>(data[2]) << 8) |
+                       static_cast<uint32_t>(data[3]);
+  const int64_t signed_value = (raw & 0x80000000UL)
+                                   ? static_cast<int64_t>(raw) - 0x100000000LL
+                                   : static_cast<int64_t>(raw);
+  return static_cast<int32_t>(signed_value);
+}
+
+uint8_t VescCanTWAI::activeMotorCount(uint32_t now_ms,
+                                      uint32_t timeout_ms) const {
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < MAX_MOTORS; ++i) {
+    if (motorIds[i] != 0xFF && now_ms - motorLastSeenMs[i] <= timeout_ms) {
+      ++count;
+    }
+  }
+  return count;
 }
 
 void VescCanTWAI::print_raw_can_data() {
-  sprintf(msgString, "Standard ID: 0x%.3lX       DLC: %1d  Data:", rxId, len);
-  Serial.print(msgString);
-  for (byte i = 0; i < len; i++) {
-    sprintf(msgString, " 0x%.2X", rxBuf[i]);
-    Serial.print(msgString);
+  Serial.printf("Extended ID: 0x%08lX DLC: %u Data:",
+                static_cast<unsigned long>(rxId), len);
+  for (uint8_t i = 0; i < len; ++i) {
+    Serial.printf(" %02X", rxBuf[i]);
   }
   Serial.println();
 }
 
-float VescCanTWAI::process_data_frame_vesc(char datatype, unsigned char byte1, unsigned char byte2) {
-  char receivedByte[4];
-  sprintf(receivedByte, "%02X%02X", byte1, byte2);
-  float output = hex2int(receivedByte);
-
-  switch (datatype) {
-    case 'D': output *= 0.001; break; // dutyCycleNow
-    case 'C': output *= 0.1; break;   // avgMotorCurrent
-    case 'F': output *= 0.1; break;   // tempFET
-    case 'T': output *= 0.1; break;   // tempMotor
-    case 'I': output *= 0.1; break;   // avgInputCurrent
-    case 'V': output *= 0.1; break;   // inpVoltage
-  }
-  return output;
-}
-
-int VescCanTWAI::hex2int(char buf[]) {
-  return (short)strtol(buf, NULL, 16);
-}
-
 void VescCanTWAI::vesc_set_duty(float duty) {
-  uint32_t set_value = duty * 100000;
-  uint8_t buffer[4];
-  buffer[0] = (set_value >> 24) & 0xFF;
-  buffer[1] = (set_value >> 16) & 0xFF;
-  buffer[2] = (set_value >> 8) & 0xFF;
-  buffer[3] = set_value & 0xFF;
-  
-  twai_message_t message;
+  const int32_t value = static_cast<int32_t>(duty * 100000.0f);
+  uint8_t data[4] = {
+      static_cast<uint8_t>(value >> 24),
+      static_cast<uint8_t>(value >> 16),
+      static_cast<uint8_t>(value >> 8),
+      static_cast<uint8_t>(value),
+  };
+  twai_message_t message = {};
   message.identifier = 0x0000000A;
-  message.extd = 1; // Extended frame
-  message.data_length_code = 4;
-  for (int i = 0; i < 4; i++) {
-    message.data[i] = buffer[i];
-  }
-  
+  message.extd = 1;
+  message.data_length_code = sizeof(data);
+  memcpy(message.data, data, sizeof(data));
   twai_transmit(&message, pdMS_TO_TICKS(100));
 }
 
 void VescCanTWAI::vesc_set_current(float current) {
-  uint32_t set_value = current * 1000;
-  uint8_t buffer[4];
-  buffer[0] = (set_value >> 24) & 0xFF;
-  buffer[1] = (set_value >> 16) & 0xFF;
-  buffer[2] = (set_value >> 8) & 0xFF;
-  buffer[3] = set_value & 0xFF;
-  
-  twai_message_t message;
+  const int32_t value = static_cast<int32_t>(current * 1000.0f);
+  uint8_t data[4] = {
+      static_cast<uint8_t>(value >> 24),
+      static_cast<uint8_t>(value >> 16),
+      static_cast<uint8_t>(value >> 8),
+      static_cast<uint8_t>(value),
+  };
+  twai_message_t message = {};
   message.identifier = 0x0000010A;
-  message.extd = 1; // Extended frame
-  message.data_length_code = 4;
-  for (int i = 0; i < 4; i++) {
-    message.data[i] = buffer[i];
-  }
-  
+  message.extd = 1;
+  message.data_length_code = sizeof(data);
+  memcpy(message.data, data, sizeof(data));
   twai_transmit(&message, pdMS_TO_TICKS(100));
 }
 
-void VescCanTWAI::vesc_set_erpm(float erpm) {
-  uint32_t set_value = erpm;
-  uint8_t buffer[4];
-  buffer[0] = (set_value >> 24) & 0xFF;
-  buffer[1] = (set_value >> 16) & 0xFF;
-  buffer[2] = (set_value >> 8) & 0xFF;
-  buffer[3] = set_value & 0xFF;
-  
-  twai_message_t message;
+void VescCanTWAI::vesc_set_erpm(float requested_erpm) {
+  const int32_t value = static_cast<int32_t>(requested_erpm);
+  uint8_t data[4] = {
+      static_cast<uint8_t>(value >> 24),
+      static_cast<uint8_t>(value >> 16),
+      static_cast<uint8_t>(value >> 8),
+      static_cast<uint8_t>(value),
+  };
+  twai_message_t message = {};
   message.identifier = 0x0000030A;
-  message.extd = 1; // Extended frame
-  message.data_length_code = 4;
-  for (int i = 0; i < 4; i++) {
-    message.data[i] = buffer[i];
-  }
-  
+  message.extd = 1;
+  message.data_length_code = sizeof(data);
+  memcpy(message.data, data, sizeof(data));
   twai_transmit(&message, pdMS_TO_TICKS(100));
 }

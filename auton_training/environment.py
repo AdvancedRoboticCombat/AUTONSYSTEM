@@ -730,9 +730,15 @@ class BattleEnv:
             self.enemy.a_lat_cap[idx] = A_LAT_MAX_FT * _U(k, 0.8, 1.1)
         else:
             # The ruleset's own field: p per fight, profiles, the opponent's physique apart from ours
-            p_k, override = self.field.before_opponents(idx, self)
+            # Accepts both 2-tuple (DriveField) and 3-tuple (SawField with per-profile sharp_scale).
+            res = self.field.before_opponents(idx, self)
+            if len(res) == 3:
+                p_k, override, sharp_scale = res
+            else:
+                p_k, override = res
+                sharp_scale = None
             self.opponents.reset(idx, p_k, self.stage == "pretrain", self.ox, self.oy,
-                                 selfplay_frac=0.0, types_override=override)
+                                 selfplay_frac=0.0, types_override=override, sharp_scale=sharp_scale)
             opp = self.opponents
             self.field.enemy_physique(idx, self, grip)
 
@@ -1077,7 +1083,8 @@ def env_for_checkpoint(meta, n, **kw):
     return env
 
 
-def make_env(rules, n, stage="combat", p=0.0, auto_reset=True, scenario=None, arm_gate=None, p_range=None):
+def make_env(rules, n, stage="combat", p=0.0, auto_reset=True, scenario=None, arm_gate=None, p_range=None,
+             legacy_obs=False):
     """n parallel fights under a ruleset. ``scenario`` (saw_field.Scenario),
     ``arm_gate`` and ``p_range`` exist only under the saw rules; the classic
     rules accept arm_gate=False (no gate) and refuse anything else."""
@@ -1086,4 +1093,5 @@ def make_env(rules, n, stage="combat", p=0.0, auto_reset=True, scenario=None, ar
         if scenario is not None or p_range is not None or arm_gate:
             raise ValueError("scenario, arm_gate and p_range exist only under the saw rules")
         return cls(n, stage=stage, p=p, auto_reset=auto_reset)
-    return cls(n, stage=stage, p=p, auto_reset=auto_reset, scenario=scenario, arm_gate=arm_gate, p_range=p_range)
+    return cls(n, stage=stage, p=p, auto_reset=auto_reset, scenario=scenario, arm_gate=arm_gate,
+               p_range=p_range, legacy_obs=legacy_obs)

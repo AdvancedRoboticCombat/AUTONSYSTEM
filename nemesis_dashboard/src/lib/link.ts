@@ -1,11 +1,13 @@
 // The page's one connection to the backend: a WebSocket on the same address
 // the page came from (/ws), reconnecting on its own. The message formats are
 // described at the top of backend/server.py.
-import type { DashboardState } from "@/types/dashboard";
+import type { DashboardState, KeepOutBox } from "@/types/dashboard";
 
 export type Vec2 = { x: number; y: number };
 export type Centroid = { cx: number; cy: number };
 export type SegmentPolygon = [number, number][]; // [x, y] points in camera pixels
+
+export type LensModel = { cx: number; cy: number; norm: number; k1: number };
 
 export type VisionMessage = {
   detW: number;
@@ -16,15 +18,21 @@ export type VisionMessage = {
   opponentHomog: Vec2 | null;
   nemesisSegment: SegmentPolygon | null;
   opponentSegment: SegmentPolygon | null;
+  homog?: number[] | null;   // flat 9-element row-major 3×3 forward homography (pixel→arena)
   invHomog: number[] | null; // flat 9-element row-major 3×3 inverse homography (arena→pixel)
+  lens?: LensModel | null;   // optional radial division lens model for undistorted↔raw projection
+  keepOut?: KeepOutBox[];    // [[x0, x1, y0, y1], ...] wall/keep-out boxes in ft
   ts?: number;
 };
 
 export type ClientMessage =
   | { type: "ready" }
   | { type: "override"; manual: boolean }
-  | { type: "action"; key: "swap_btn_pressed" | "fight_video_btn_pressed" }
-  | { type: "canvas-click"; x: number; y: number };
+  | { type: "action"; key: "swap_btn_pressed" | "fight_video_btn_pressed" | "clear_homog_clicks" | "reset_homog" }
+  | { type: "calibration-mode"; active: boolean }
+  | { type: "canvas-click"; x: number; y: number }
+  | { type: "set-arena"; width_ft: number; height_ft: number; points: [number, number][]; sync_sim2real?: boolean }
+  | { type: "set-keep-out"; boxes: KeepOutBox[] };
 
 type Events = {
   open: void;

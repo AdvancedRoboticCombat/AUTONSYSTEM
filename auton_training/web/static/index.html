@@ -35,7 +35,7 @@
         <path d="M25.6 4.6l9.8 9.8-3.4 3.4-9.8-9.8z" fill="var(--mark-ink)"/>
       </svg>
       <span class="wordmark"><span class="wm-a">dodge</span><span class="wm-b">master</span></span>
-      <span class="brand-sub">Hammer-saw policy<br>saw-v8 rules</span>
+      <span class="brand-sub">Hammer-saw policy<br>saw-v11 · vs JackPot</span>
     </a>
     <nav class="tabs" role="tablist" aria-label="Sections">
       <button role="tab" data-tab="overview" aria-selected="true"><span>Overview</span></button>
@@ -59,7 +59,7 @@
     <div class="hero panel">
       <div class="hero-plate" aria-hidden="true"></div>
       <div class="hero-main">
-        <div class="eyebrow">Headline score · Traves-like spinners</div>
+        <div id="hero-eyebrow" class="eyebrow">Headline score · vs JackPot</div>
         <div class="hero-figure"><span id="hero-num" class="hero-num">–</span><span class="hero-unit">%</span></div>
         <div class="hero-label">of three-minute fights land at least one solid hammer strike on a legal side</div>
         <div id="hero-delta" class="hero-delta"><span class="skel w60"></span></div>
@@ -104,7 +104,7 @@
       <p class="lede">Share of full three-minute fights with at least one solid hammer strike on a legal side: 10 swings, camera position only. Filled markers are 512-fight scores, hollow ones 128-fight quick scores (about ±8 points).</p></div>
     </div>
     <div class="filters"><div id="yard-legend" class="legend" data-for="yard-charts"></div></div>
-    <div id="yard-charts" class="chart-grid three"></div>
+    <div id="yard-charts" class="chart-grid"></div>
     <div class="sec-head"><h2>Every scored checkpoint</h2><span class="note">Newest first within each run</span></div>
     <div class="panel table-panel"><div class="table-wrap"><table id="yard-table"></table></div></div>
   </section>
@@ -113,7 +113,7 @@
   <section id="replays" class="tab-panel" hidden>
     <div class="replay-layout">
       <aside class="panel fights">
-        <div class="panel-head"><h2>Fights</h2><span id="fight-count" class="note"></span><button id="fight-live" class="live-btn" title="You drive the opponent, a Traves-like bar spinner, against the newest policy">Fight the policy</button></div>
+        <div class="panel-head"><h2>Fights</h2><span id="fight-count" class="note"></span><div class="live-ctl"><select id="live-opp" class="live-opp" aria-label="Opponent to drive"><option value="jackpot" selected>vs JackPot</option><option value="traves">vs Traves</option></select><button id="fight-live" class="live-btn" title="You drive the opponent against the newest policy">Fight the policy</button></div></div>
         <div id="fight-list" class="fight-list"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>
       </aside>
 
@@ -121,10 +121,10 @@
         <div class="arena-box" id="arena-box">
           <canvas id="arena"></canvas>
           <div class="arena-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <div id="live-hint" class="live-hint" hidden><b>You are the orange robot.</b> W/S or ↑/↓ drive, A/D or ←/→ turn. Esc ends the fight.</div>
+          <div id="live-hint" class="live-hint" hidden><b>You are driving the opponent.</b> W/S or ↑/↓ drive, A/D or ←/→ turn. Esc ends the fight.</div>
           <div class="bug" id="bug">
             <div class="bug-side us">
-              <div class="bug-row"><i class="corner"></i><span class="bug-name">Our robot</span><small>dealt</small><b id="bug-us-dmg">0.0</b></div>
+              <div class="bug-row"><i class="corner"></i><span class="bug-name">Nemesis</span><small>dealt</small><b id="bug-us-dmg">0.0</b></div>
               <div class="bug-bar"><div id="bug-us-bar"></div></div>
               <div class="bug-foot"><span id="bug-pips" class="pips" aria-label="Swings used"></span><span id="bug-swings" class="bug-cap"></span></div>
             </div>

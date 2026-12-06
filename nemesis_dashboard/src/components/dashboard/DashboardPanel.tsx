@@ -3,31 +3,67 @@ import { cn } from '@/lib/utils';
 
 interface DashboardPanelProps {
   title: string;
-  /** short index shown in the red chip before the title, e.g. "01" */
-  tag?: string;
-  /** small readout at the right end of the header */
+  subtitle?: string;
+  icon?: ReactNode;
   aside?: ReactNode;
   children: ReactNode;
   className?: string;
+  bodyClassName?: string;
+  noPadding?: boolean;
+  accent?: 'default' | 'emerald' | 'amber' | 'crimson';
 }
 
-export function DashboardPanel({ title, tag, aside, children, className }: DashboardPanelProps) {
+const ACCENT_TOP: Record<NonNullable<DashboardPanelProps['accent']>, string> = {
+  default: '',
+  emerald: 'border-t-emerald-500/50',
+  amber: 'border-t-amber-500/60',
+  crimson: 'border-t-red-500/75',
+};
+
+export function DashboardPanel({
+  title,
+  subtitle,
+  icon,
+  aside,
+  children,
+  className,
+  bodyClassName,
+  noPadding = false,
+  accent = 'default',
+}: DashboardPanelProps) {
   return (
-    <div className={cn('panel-wrap h-full', className)}>
-      <div className="panel h-full">
-        <div className="panel-body h-full px-3 pt-2.5 pb-3 flex flex-col overflow-hidden">
-          <div className="scanline" />
-          <div className="relative z-10 flex items-center gap-2 mb-2 flex-shrink-0">
-            {tag && <span className="panel-tag">{tag}</span>}
-            <h2 className="panel-header text-[13px] whitespace-nowrap">{title}</h2>
-            <span className="panel-rule" />
-            {aside && <span className="label !text-[11px] whitespace-nowrap pr-3">{aside}</span>}
-          </div>
-          <div className="flex-1 relative z-10 overflow-auto min-h-0">
-            {children}
-          </div>
+    <section
+      className={cn(
+        'pit-card h-full flex flex-col overflow-hidden min-h-0',
+        ACCENT_TOP[accent],
+        className,
+      )}
+    >
+      <header className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-white/[0.06] bg-white/[0.015] flex-shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {icon && <span className="text-slate-400 flex-shrink-0">{icon}</span>}
+          <h2 className="pit-heading truncate">{title}</h2>
+          {subtitle && (
+            <span className="hidden sm:inline text-[11px] text-slate-500 truncate">
+              {subtitle}
+            </span>
+          )}
         </div>
+        {aside && (
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {aside}
+          </div>
+        )}
+      </header>
+      <div
+        className={cn(
+          'flex-1 min-h-0 overflow-hidden',
+          noPadding ? '' : 'p-3',
+          bodyClassName,
+        )}
+      >
+        {children}
       </div>
-    </div>
+    </section>
   );
 }

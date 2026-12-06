@@ -13,20 +13,30 @@ const ARROW_DN = `<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="t
 
 // A run keeps its colour and its name whatever else is on the page
 const RUNS = {
-  body_priv: { label: "Gate + privileged critic", color: "--s1" },
-  traves:    { label: "Traves specialist",        color: "--s2" },
-  body:      { label: "Gate, plain critic",       color: "--s3" },
-  nogate:    { label: "No gate",                  color: "--s4" },
-  ten:       { label: "10 swings, costly misses", color: "--s5" },
-  vertdrum:  { label: "Vert and drum specialist", color: "--s6" },
-  vdhead:    { label: "Vert and drum, heading known (test)", color: "--s3" },
+  jackpot_v11_nohit: { label: "JackPot v11 (0-hit polish)", color: "--s1" },
+  jackpot_v11:       { label: "JackPot v11",                color: "--s2" },
+  saw_v11_run1:      { label: "saw-v11",                    color: "--s3" },
+  aggro_v3:          { label: "aggro v3 (v10)",             color: "--s4" },
+  body_priv:         { label: "Gate + privileged critic",   color: "--s5" },
+  traves:            { label: "Traves specialist",          color: "--s6" },
+  body:              { label: "Gate, plain critic",         color: "--s3" },
+  nogate:            { label: "No gate",                    color: "--s4" },
+  ten:               { label: "10 swings, costly misses",   color: "--s5" },
+  vertdrum:          { label: "Vert and drum specialist",   color: "--s6" },
+  vdhead:            { label: "Vert and drum, heading known (test)", color: "--s3" },
 };
-const runKey = name => name.replace(/^saw_v8a_/, "");
+const PALETTE_VARS = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6"];
+const runKey = name => name.replace(/^(saw_v8a_|v9_|v11_)/, "");
 const runLabel = name => (RUNS[runKey(name)] || {}).label || name;
-const runColor = name => `var(${(RUNS[runKey(name)] || { color: "--s6" }).color})`;
+const runColor = name => {
+  const k = runKey(name);
+  if (RUNS[k]) return `var(${RUNS[k].color})`;
+  let h = 0; for (let i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0;
+  return `var(${PALETTE_VARS[h % PALETTE_VARS.length]})`;
+};
 const runOrder = name => { const i = Object.keys(RUNS).indexOf(runKey(name)); return i < 0 ? 99 : i; };
-const PANELS = { T: "Traves-like spinners", F: "Field", L: "Old field (saw-v7)" };
-const PANEL_SHORT = { T: "Traves-like", F: "Field", L: "Old field" };
+const PANELS = { J: "JackPot (2WD vert)", T: "Traves-like spinners", F: "Field", L: "Old field (saw-v7)" };
+const PANEL_SHORT = { J: "JackPot", T: "Traves-like", F: "Field", L: "Old field" };
 
 const state = { training: null, yard: null, replays: null, smooth: 10, tab: "overview", heroShown: false };
 
@@ -66,15 +76,19 @@ function smooth(xs, ys, w) {
   }
   return out;
 }
-const standard = r => r.settings.swings === 10 && r.settings.heading === "none" && r.settings.reach === 0.5;
+const standard = r => r.settings.swings === 10 && r.settings.heading === "none";
 function baseline() {
   return (state.yard?.reports || []).find(r => r.run === "saw_v7_run7" && standard(r) && r.settings.gate === "on" && r.gate_rule === "body");
 }
 function best() {
-  const all = (state.yard?.reports || []).filter(r => r.run.startsWith("saw_v8a") && standard(r) && r.panels.T && r.panels.F);
-  const full = all.filter(r => r.settings.n >= 512);
-  const pool = full.length ? full : all;
-  const score = r => r.panels.T.poc_share + r.panels.F.poc_share;
+  const all = (state.yard?.reports || []).filter(r => r.run !== "saw_v7_run7" && standard(r) && (r.panels.J || r.panels.T));
+  const withJ = all.filter(r => r.panels.J);
+  const src = withJ.length ? withJ : all;
+  const full = src.filter(r => r.settings.n >= 512);
+  const pool = full.length ? full : src;
+  const score = r => r.panels.J
+    ? (r.panels.J.zero_hit_win || 0) * 2 + r.panels.J.poc_share + (r.panels.F?.poc_share || 0)
+    : (r.panels.T?.poc_share || 0) + (r.panels.F?.poc_share || 0);
   return [...pool].sort((a, b) => score(b) - score(a) || b.update - a.update)[0];
 }
 
@@ -110,11 +124,15 @@ function renderOverview() {
     $("#tiles").innerHTML = "";
   } else {
     const P = b.panels, B = base ? base.panels : {}, quick = b.settings.n < 512, col = runColor(b.run);
-    countTo($("#hero-num"), 100 * P.T.poc_share);
-    $("#hero-delta").innerHTML = B.T ? `${chip(P.T.poc_share, B.T.poc_share, "pt")}<span>against ${pct(B.T.poc_share)} for the starting policy behind the same gate</span>` : "";
+    const hk = P.J ? "J" : "T", H = P[hk], BH = B[hk];
+    $("#hero-eyebrow").textContent = `Headline score · ${PANELS[hk]}`;
+    countTo($("#hero-num"), 100 * H.poc_share);
+    $("#hero-delta").innerHTML = BH
+      ? `${chip(H.poc_share, BH.poc_share, "pt")}<span>against ${pct(BH.poc_share)} for the starting policy behind the same gate</span>`
+      : (H.zero_hit_win != null ? `<span>Zero-hit wins: <b>${pct(H.zero_hit_win)}</b> · Unscathed fights: <b>${pct(H.zero_hit_share)}</b></span>` : "");
     $("#hero-note").textContent = `Best scored checkpoint: ${runLabel(b.run)}, update ${b.update}, ${b.settings.n} fights per panel${quick ? " (quick score, about ±8 points)" : ""}.`;
     $("#board-now-key").style.background = col;
-    const rows = ["T", "F", "L"].filter(k => P[k]).map(k => {
+    const rows = ["J", "T", "F", "L"].filter(k => P[k]).map(k => {
       const now = P[k].poc_share, was = B[k]?.poc_share;
       const band = quick ? `<span class="qs" style="left:${Math.max(0, 100 * now - 8)}%"></span><span class="qs" style="left:${Math.min(100, 100 * now + 8)}%"></span>` : "";
       return `<div class="brow">
@@ -122,15 +140,17 @@ function renderOverview() {
         <div class="bbar"><i style="width:${100 * now}%;background:${col}"></i>${band}</div>
         <div class="bval">${pct(now)}</div>
         <div class="bbar thin">${was != null ? `<i style="width:${100 * was}%"></i>` : ""}</div>
-        <div class="bval sm">${was != null ? pct(was) + " " + chip(now, was, "pt").replace("chip ", "chip mini ") : "–"}</div>
+        <div class="bval sm">${was != null ? pct(was) + " " + chip(now, was, "pt").replace("chip ", "chip mini ") : (P[k].zero_hit_win != null ? "0-hit " + pct(P[k].zero_hit_win) : "–")}</div>
       </div>`;
     }).join("");
     $("#board").classList.toggle("anim", !state.heroShown);
     $("#board").innerHTML = rows +`<div class="board-scale"><span></span><div>${[0, 25, 50, 75, 100].map(v => `<span style="left:${v}%">${v}%</span>`).join("")}</div><span></span></div>`;
     $("#tiles").innerHTML =
-        tile("Solid legal strikes per fight · Traves-like", num(P.T.solid_per_fight), "per fight", chip(P.T.solid_per_fight, B.T?.solid_per_fight, "n"), B.T ? num(B.T.solid_per_fight) : "")
-      + tile("Swings landing on a legal side · Traves-like", (100 * P.T.land_legal).toFixed(1), "%", chip(P.T.land_legal, B.T?.land_legal, "pt"), B.T ? (100 * B.T.land_legal).toFixed(1) + "%" : "")
-      + tile("Hits taken per fight · Traves-like", num(P.T.hits_taken, 1), "per fight", chip(P.T.hits_taken, B.T?.hits_taken, "n1", true), B.T ? num(B.T.hits_taken, 1) : "");
+        tile(`Solid legal strikes per fight · ${PANEL_SHORT[hk]}`, num(H.solid_per_fight), "per fight", chip(H.solid_per_fight, BH?.solid_per_fight, "n"), BH ? num(BH.solid_per_fight) : "")
+      + (H.zero_hit_win != null
+          ? tile(`Zero-hit wins · ${PANEL_SHORT[hk]}`, (100 * H.zero_hit_win).toFixed(1), "%", "", "")
+          : tile(`Swings landing on a legal side · ${PANEL_SHORT[hk]}`, (100 * H.land_legal).toFixed(1), "%", chip(H.land_legal, BH?.land_legal, "pt"), BH ? (100 * BH.land_legal).toFixed(1) + "%" : ""))
+      + tile(`Hits taken per fight · ${PANEL_SHORT[hk]}`, num(H.hits_taken, 1), "per fight", chip(H.hits_taken, BH?.hits_taken, "n1", true), BH ? num(BH.hits_taken, 1) : "");
     state.heroShown = true;
   }
   renderRunCards();
@@ -286,6 +306,8 @@ $$(".legend[data-for]").forEach(wireLegend);
 
 const TRAIN_CHARTS = [
   ["win", "Wins", "share of finished fights won on damage", pct, true],
+  ["clean_win", "Zero-hit wins", "share of finished fights won with 0 hits taken", pct, true],
+  ["zero_hit", "Unscathed fights", "share of finished fights with 0 hits taken", pct, true],
   ["solid", "Solid legal strikes", "per three-minute training fight", v => num(v, 1), true],
   ["legal", "Swings landing on a legal side", "share of swings in three-minute fights", pct, true],
   ["side", "Swings landing on the weapon side", "share of swings in three-minute fights; lower is better", pct, true],
@@ -305,33 +327,36 @@ function renderTraining() {
 
 function renderYardstick() {
   const reports = state.yard?.reports || [], base = baseline();
-  const mine = reports.filter(r => r.run.startsWith("saw_v8a") && standard(r));
+  const mine = reports.filter(r => r.run !== "saw_v7_run7" && standard(r));
   const names = [...new Set(mine.map(r => r.run))].sort((a, b) => runOrder(a) - runOrder(b));
   $("#yard-legend").innerHTML = legend(names)
     + `<span><svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="var(--ink-2)"/></svg>512 fights</span>`
     + `<span><svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="var(--ink-2)" stroke-width="2"/></svg>128 fights (quick)</span>`
     + `<span><svg width="26" height="10"><line x1="0" x2="26" y1="5" y2="5" stroke="var(--ink-2)" stroke-dasharray="5 4"/></svg>Starting policy behind the same gate</span>`;
   const host = $("#yard-charts");
-  if (host.children.length !== 3) host.innerHTML = `<div class="panel chart"></div>`.repeat(3);
-  if (!$("#yardstick").hidden && state.yard) ["T", "F", "L"].forEach((k, i) => chart(host.children[i], {
+  const panelKeys = ["J", "T", "F", "L"];
+  if (host.children.length !== panelKeys.length) host.innerHTML = `<div class="panel chart"></div>`.repeat(panelKeys.length);
+  if (!$("#yardstick").hidden && state.yard) panelKeys.forEach((k, i) => chart(host.children[i], {
     title: PANELS[k], sub: "fights with a solid legal strike", fmt: pct, zero: true, points: true,
     refs: base?.panels[k] ? [{ y: base.panels[k].poc_share, label: "starting policy " + pct(base.panels[k].poc_share) }] : [],
     series: names.map(n => {
       const rs = mine.filter(r => r.run === n && r.panels[k]).sort((a, b) => a.update - b.update || a.settings.n - b.settings.n);
       return { key: runKey(n), name: runLabel(n), color: runColor(n), pts: rs.map(r => [r.update, r.panels[k].poc_share]),
         marks: rs.map(r => ({ x: r.update, y: r.panels[k].poc_share, filled: r.settings.n >= 512,
-          note: [["Fights scored", String(r.settings.n)], ["Solid strikes per fight", num(r.panels[k].solid_per_fight)],
+          note: [["Fights scored", String(r.settings.n)],
+                 ...(r.panels[k].zero_hit_win != null ? [["Zero-hit wins", pct(r.panels[k].zero_hit_win)], ["Unscathed fights", pct(r.panels[k].zero_hit_share)]] : []),
+                 ["Solid strikes per fight", num(r.panels[k].solid_per_fight)],
                  ["Swings landing legal", pct(r.panels[k].land_legal)], ["Hits taken per fight", num(r.panels[k].hits_taken, 1)]] })) };
     }),
   }));
   const gate = r => !r.arm_gate ? "off" : "on, " + (r.gate_rule || "heading") + " rule";
   const share = v => v == null ? "–" : `<span class="cellbar">${pct(v)}<i><b style="width:${100 * v}%"></b></i></span>`;
   const rows = [...reports].sort((a, b) => runOrder(a.run) - runOrder(b.run) || a.run.localeCompare(b.run) || b.update - a.update || b.settings.n - a.settings.n);
-  $("#yard-table").innerHTML = `<thead><tr><th>Run</th><th>Update</th><th>Fights per panel</th><th class="left">Arm gate</th><th class="left">Heading reading</th><th>Traves-like</th><th>Field</th><th>Old field</th><th>Solid strikes per<br>Traves-like fight</th><th>Swings legal<br>(Traves-like)</th><th>Hits taken<br>(Traves-like)</th></tr></thead><tbody>`
-    + rows.map(r => { const T = r.panels.T || {}, v8 = r.run.startsWith("saw_v8a"); return `<tr><td><i class="swatch" style="background:${v8 ? runColor(r.run) : "var(--muted)"}"></i>${esc(v8 ? runLabel(r.run) : "Starting policy (saw-v7 run 7)")}</td>
-      <td class="n">${r.update}</td><td><span class="qtag ${r.settings.n >= 512 ? "full" : ""}">${r.settings.n >= 512 ? "Full" : "Quick"} ${r.settings.n}</span></td><td class="left">${gate(r)}</td><td class="left">${r.settings.heading === "none" ? "none" : esc(r.settings.heading)}</td>
-      <td>${share(r.panels.T?.poc_share)}</td><td>${share(r.panels.F?.poc_share)}</td><td>${share(r.panels.L?.poc_share)}</td>
-      <td class="n">${num(T.solid_per_fight)}</td><td class="n">${pct(T.land_legal)}</td><td class="n">${num(T.hits_taken, 1)}</td></tr>`; }).join("") + "</tbody>";
+  $("#yard-table").innerHTML = `<thead><tr><th>Run</th><th>Update</th><th>Fights per panel</th><th class="left">Arm gate</th><th>JackPot (J)</th><th>JackPot<br>0-hit Win</th><th>Traves (T)</th><th>Field (F)</th><th>Solid strikes<br>(headline)</th><th>Hits taken<br>(headline)</th></tr></thead><tbody>`
+    + rows.map(r => { const H = r.panels.J || r.panels.T || {}, isBase = r.run === "saw_v7_run7"; return `<tr><td><i class="swatch" style="background:${!isBase ? runColor(r.run) : "var(--muted)"}"></i>${esc(!isBase ? runLabel(r.run) : "Starting policy (saw-v7 run 7)")}</td>
+      <td class="n">${r.update}</td><td><span class="qtag ${r.settings.n >= 512 ? "full" : ""}">${r.settings.n >= 512 ? "Full" : "Quick"} ${r.settings.n}</span></td><td class="left">${gate(r)}</td>
+      <td>${share(r.panels.J?.poc_share)}</td><td>${share(r.panels.J?.zero_hit_win)}</td><td>${share(r.panels.T?.poc_share)}</td><td>${share(r.panels.F?.poc_share)}</td>
+      <td class="n">${num(H.solid_per_fight)}</td><td class="n">${num(H.hits_taken, 1)}</td></tr>`; }).join("") + "</tbody>";
 }
 
 // ───────────────────────────── replays ─────────────────────────────
@@ -340,7 +365,7 @@ const C = {};
 const mmss = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
 const OUTCOME = { solid: ["solid", "Solid legal strike"], weak: ["weak", "Legal, weak"], side: ["side", "Weapon side"], floor: ["floor", "Floor"] };
 const theme = () => { const d = document.documentElement.dataset.theme; return d || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"); };
-const weaponName = e => e.traves ? "Traves-like bar" : e.weapon === "none" ? "dead weapon" : e.weapon + " spinner";
+const weaponName = e => e.jackpot ? "JackPot (2WD vert)" : e.traves ? "Traves-like bar" : e.weapon === "none" ? "dead weapon" : e.weapon + " spinner";
 
 function renderFightList() {
   const list = state.replays?.replays || [], host = $("#fight-list");
@@ -390,11 +415,15 @@ function indexFight(doc) {
   R.dmgMax = Math.max(1, lastF[10], lastF[11]);
 }
 function showFight(doc) {
-  const e = doc.enemy;
+  const e = doc.enemy, o = doc.our;
   R.liveHtml = R.logKey = null;
-  $("#fight-title").textContent = doc.live ? "You, driving a Traves-like horizontal bar" : `${e.tactic} with a ${e.traves ? "Traves-like horizontal bar" : e.weapon === "none" ? "dead weapon" : e.weapon + " spinner"}`;
-  $("#fight-sub").textContent = `${runLabel(doc.run)}, update ${doc.update} · ${doc.panel_name} panel, fight ${doc.fight} · opponent level ${e.level.toFixed(2)}, weakness: ${e.weakness.replace("_", " ")} · ${doc.swings} swings, arm gate ${doc.arm_gate ? "on" : "off"}`;
-  $("#bug-en-name").textContent = e.tactic;
+  const oppDesc = e.jackpot ? "JackPot (2WD twin-disc vert)" : e.traves ? "Traves-like horizontal bar" : e.weapon === "none" ? "dead weapon" : e.weapon + " spinner";
+  $("#fight-title").textContent = doc.live ? `You, driving ${oppDesc}` : `${e.tactic} · ${oppDesc}`;
+  const specStr = (o.v_max_mph != null && e.v_max_mph != null)
+    ? ` · Nemesis ${(2 * o.half_len).toFixed(1)}×${(2 * o.half_wid).toFixed(1)} ft (${o.v_max_mph} mph, ${o.yaw_cap} rad/s) vs ${e.jackpot ? "JackPot" : "Opp"} ${(2 * e.half_len).toFixed(1)}×${(2 * e.half_wid).toFixed(1)} ft (${e.v_max_mph} mph, ${e.yaw_cap} rad/s, ${e.power}× pwr, gyro ${e.gyro})`
+    : "";
+  $("#fight-sub").textContent = `${runLabel(doc.run)}, update ${doc.update} · ${doc.panel_name} panel, fight ${doc.fight} · lvl ${e.level.toFixed(2)}, weakness: ${e.weakness.replace("_", " ")} · ${doc.swings} swings, gate ${doc.arm_gate ? "on" : "off"}${specStr}`;
+  $("#bug-en-name").textContent = e.jackpot ? (doc.live ? "You (JackPot)" : "JackPot") : e.traves ? (doc.live ? "You (Traves)" : "Traves") : e.tactic;
   const total = (doc.frames.length - 1) * doc.dt;
   $("#bug-total").textContent = "of " + mmss(doc.live ? doc.seconds : total).replace(/\.0$/, "");
   $("#ticks").innerHTML = R.swings.map(s => `<i class="${s.kind}" style="left:${100 * s.t / total}%" title="${OUTCOME[s.kind][1]} at ${mmss(s.t)}">${icon(s.kind, 12)}</i>`).join("");
@@ -427,9 +456,11 @@ const postJSON = async (url, body) => {
 };
 async function startLive() {
   const btn = $("#fight-live");
+  const oppSel = $("#live-opp");
+  const opponent = oppSel ? oppSel.value : "jackpot";
   btn.disabled = true; btn.textContent = "Loading the sim…";
   try {
-    const doc = await postJSON("/api/play/start", {});
+    const doc = await postJSON("/api/play/start", { opponent });
     if (window.ArenaRenderer?.reset) window.ArenaRenderer.reset();
     R.doc = doc; R.file = null; R.t = 0; R.cam = null;
     R.follow = false;                                          // a live fight opens on the whole arena
@@ -437,6 +468,7 @@ async function startLive() {
     indexFight(doc); showFight(doc);
     LIVE.on = true; LIVE.keys.clear(); LIVE.last = performance.now();
     btn.textContent = "End the fight"; btn.setAttribute("aria-pressed", "true");
+    $("#live-hint").innerHTML = `<b>You are driving ${opponent === "traves" ? "Traves" : "JackPot"}.</b> W/S or ↑/↓ drive, A/D or ←/→ turn. Esc ends the fight.`;
     $("#live-hint").hidden = false; $("#seek").disabled = true;
     setPlaying(true);
     LIVE.timer = setInterval(tickLive, 33);                    // one request per control step: keys are read 30 times a second

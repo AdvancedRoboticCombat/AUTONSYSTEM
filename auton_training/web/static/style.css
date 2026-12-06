@@ -483,7 +483,10 @@ td.left, th.left { text-align: left; }
 }
 
 /* fight the policy */
-.live-btn { margin-left: auto; font: inherit; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; font-size: 12px;
+.live-ctl { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.live-opp { font: inherit; font-size: 12px; font-weight: 600; padding: 6px 8px; border-radius: 4px;
+  border: 1px solid var(--line-2); background: var(--inset); color: var(--ink); cursor: pointer; }
+.live-btn { font: inherit; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; font-size: 12px;
   padding: 7px 12px; border: 1px solid #e3202b; background: #e3202b; color: #fff; cursor: pointer; clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
 .live-btn:hover { background: #ff3b44; }
 .live-btn[aria-pressed="true"] { background: transparent; color: #ff6a70; }

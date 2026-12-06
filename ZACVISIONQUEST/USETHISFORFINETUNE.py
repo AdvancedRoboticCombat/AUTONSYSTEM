@@ -513,11 +513,12 @@ def main():
     ap.add_argument("--weights", type=Path, default=BEST, help="model to start from")
     ap.add_argument("--motion", type=float, default=35, help="pixel change that counts as movement (0-255)")
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--name", default="", help="run/dataset name (default: video stem, or parent folder when file is video.mp4)")
     ap.add_argument("--build-only", action="store_true", help="make the images and stop")
     ap.add_argument("--skip-build", action="store_true", help="train on the images already made")
     args = ap.parse_args()
 
-    name = args.video.stem
+    name = args.name or (args.video.parent.name if args.video.stem == "video" else args.video.stem)
     out = DATA / f"finetune_{name}"
     if not args.skip_build:
         shutil.rmtree(out, ignore_errors=True)

@@ -28,6 +28,7 @@ UNTESTED ON THE ROBOT. Everything here has only been run against fake_robot.py.
 import argparse
 import json
 import math
+import signal
 import time
 from collections import deque
 from pathlib import Path
@@ -40,8 +41,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool, Float32MultiArray, String
 
-from maneuvers import (CTRL_DT, MANEUVERS, YAW_TOP, command, describe, duration, fit, mildest, mix, reach, session,
-                       tread_k, unmix)
+from maneuvers import (CTRL_DT, MANEUVERS, V_TOP, YAW_TOP, command, describe, duration, fit, mildest, mix, reach,
+                       session, tread_k, unmix)
 
 HERE = Path(__file__).resolve().parent
 SILENCE_S = 0.5          # the PPM output centres the sticks after this long without a command
@@ -85,12 +86,58 @@ def battlebox():
     return [size, size], boxes
 
 
-def load_settings(path=None):
+def parse_floor(spec):
+    """Parse --floor WxH (e.g. '20x16', '24,24', '20x20') or 'battlebox'."""
+    text = str(spec).strip().lower()
+    if text == "battlebox":
+        return "battlebox"
+    sep = "x" if "x" in text else ("," if "," in text else None)
+    if sep is None:
+        raise ValueError(f"--floor must be 'battlebox' or WxH (e.g. 20x16), got {spec!r}")
+    parts = [p.strip() for p in text.split(sep)]
+    if len(parts) != 2:
+        raise ValueError(f"--floor must be WxH (two numbers), got {spec!r}")
+    w, h = float(parts[0]), float(parts[1])
+    if not (math.isfinite(w) and math.isfinite(h) and w >= 6.0 and h >= 6.0):
+        raise ValueError(f"--floor dimensions must be >= 6 ft, got {w} x {h}")
+    return [w, h]
+
+
+def load_settings(path=None, floor=None, margin=None, min_share=None, settle=None, gyro_sign=None, v_cap=None):
     """settings.yaml (with the lines of ``path`` on top, if given) as a dict. Adds ``arena_ft``
-    [width, height] and puts the BattleBox's blocks in front of ``keep_out``."""
+    [width, height] and puts the BattleBox's blocks in front of ``keep_out``. Optional CLI overrides
+    (floor, margin, min_share, settle, gyro_sign, v_cap) are applied on top; when a floor smaller
+    than 36 ft is requested without explicit margin/min_share, sensible small-floor defaults are
+    chosen automatically so maneuvers never deadlock."""
     s = yaml.safe_load((HERE / "settings.yaml").read_text())
     if path:
         s.update(yaml.safe_load(Path(path).read_text()) or {})
+    if floor is not None:
+        s["arena"] = parse_floor(floor)
+        if s["arena"] != "battlebox":
+            if not path:
+                # BattleBox painted keep-out walls do not belong on a custom --floor WxH test rectangle
+                s["keep_out"] = []
+            small_side = min(s["arena"])
+            if small_side < 36.0:
+                if margin is None:
+                    s["margin_ft"] = min(float(s["margin_ft"]), max(2.0, round(small_side * 0.15, 1)))
+                    s["_auto_margin"] = True
+                if min_share is None:
+                    s["min_share"] = min(float(s["min_share"]), 0.3)
+                    s["_auto_min_share"] = True
+    if margin is not None:
+        s["margin_ft"] = float(margin)
+    if min_share is not None:
+        s["min_share"] = max(0.1, min(1.0, float(min_share)))
+    if settle is not None:
+        s["settle_s"] = max(0.0, float(settle))
+    if gyro_sign is not None:
+        s["gyro_sign"] = -1.0 if float(gyro_sign) < 0 else 1.0
+    if v_cap is not None:
+        s["v_cap_ft"] = max(0.0, float(v_cap))
+    s.setdefault("imu_stale_s", max(float(s["stale_s"]), 1.0))
+    s.setdefault("v_cap_ft", 0.0)
     boxes = [[float(v) for v in box] for box in s.get("keep_out") or []]
     if s["arena"] == "battlebox":
         s["arena_ft"], sim_boxes = battlebox()
@@ -151,25 +198,44 @@ class ImuHeading:
             raise ValueError(f"yaw_source must be orientation or gyro, not {s['yaw_source']!r}")
         self.fused = s["yaw_source"] == "orientation"
         self.gyro = 0.0
-        self.recent = deque(maxlen=12)   # the last few yaw rates, for "is it turning"
-        self.seen = None                 # time.monotonic() of the last IMU message
+        self.recent = deque(maxlen=8)    # last few yaw rates, for "is it turning" (0.36 s at 22 Hz)
+        self.seen = None                 # time.monotonic() of the last valid IMU message
+        self._times = deque(maxlen=30)   # arrival times for live Hz diagnostics
+        self.bad_packets = 0
         self._dyaw, self._yaw, self._stamp = 0.0, None, None
 
     def on_imu(self, msg):
-        stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
-        self.gyro = self.sign * float(msg.angular_velocity.z)
-        self.recent.append(self.gyro)
+        gz = float(msg.angular_velocity.z)
         q = msg.orientation
+        if not (math.isfinite(gz) and math.isfinite(q.w) and math.isfinite(q.x)
+                and math.isfinite(q.y) and math.isfinite(q.z)):
+            self.bad_packets += 1
+            return
+        now = time.monotonic()
+        stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
+        self.gyro = self.sign * gz
+        self.recent.append(self.gyro)
         norm = math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z)
         if self.fused and 0.9 < norm < 1.1:
             yaw = self.sign * math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
             if self._yaw is not None:
                 self._dyaw += _wrap(yaw - self._yaw)
             self._yaw = yaw
-        elif self._stamp is not None:
-            self._dyaw += self.gyro * min(max(stamp - self._stamp, 0.0), 0.2)
-        self._stamp = stamp
-        self.seen = time.monotonic()
+        elif self._stamp is not None or self.seen is not None:
+            dt = (stamp - self._stamp) if (self._stamp is not None and stamp > self._stamp and stamp > 0.0) else (
+                (now - self.seen) if self.seen is not None else 0.0
+            )
+            self._dyaw += self.gyro * min(max(dt, 0.0), 0.25)
+        self._stamp = stamp if stamp > 0.0 else self._stamp
+        self.seen = now
+        self._times.append(now)
+
+    @property
+    def hz(self):
+        if len(self._times) < 2:
+            return 0.0
+        span = self._times[-1] - self._times[0]
+        return (len(self._times) - 1) / span if span > 1e-3 else 0.0
 
     @property
     def turning(self):
@@ -249,20 +315,23 @@ class TravelHeading:
 # ─── The pilot ────────────────────────────────────────────────────────────
 
 class TestPilot(Node):
-    def __init__(self, settings, plan, use_imu=True, heading_deg=None, give_up_s=None):
+    def __init__(self, settings, plan, use_imu=True, heading_deg=None, give_up_s=None, guard_policy=False):
         super().__init__("sim2real_test_pilot")
         self.s, self.plan, self.use_imu = settings, plan, use_imu
+        self._guard_policy = bool(guard_policy)
         self.floor = Floor(settings)
         self.k = tread_k(float(settings["half_track_ft"]))
+        self.v_top = float(settings.get("v_cap_ft") or 0.0) or V_TOP
         self.heading = ImuHeading(settings) if use_imu else TravelHeading()
         self.first_heading = math.radians(settings["initial_heading_deg"] if heading_deg is None else heading_deg)
         self.give_up_s = float(settings["give_up_s"] if give_up_s is None else give_up_s)
 
         # Sensors
-        self.pos, self.pos_stamp, self._fresh = None, None, False   # last real fix, its stamp (Unix s), new this step
+        self.pos, self.pos_stamp, self.pos_seen, self._fresh = None, None, None, False
         self.track = deque()                                        # (monotonic time, x, y) of the last second or so
         self.override, self.override_t = None, None                 # the switch and when it last spoke
         self.sticks = (0.0, 0.0, None)                              # throttle, turn on /control/channels, and when
+        self.bad_pos = 0
         # Where the session is
         self.i = 0                    # index in the plan of the maneuver to play next
         self.m = None                 # the maneuver being played, as fitted to the floor
@@ -281,8 +350,9 @@ class TestPilot(Node):
         self.pub = self.create_publisher(Float32MultiArray, "/control/channels", 10)
         self.events = self.create_publisher(String, "/sim2real/events", latched(1000))
         self.session = self.create_publisher(String, "/sim2real/session", latched())
-        limits = {key: settings[key] for key in ("margin_ft", "stop_s", "keep_out", "stale_s", "still_ft", "still_rps",
-                                                 "settle_s", "min_share", "brake_s", "tries")}
+        limits = {key: settings[key] for key in ("margin_ft", "stop_s", "keep_out", "stale_s", "imu_stale_s",
+                                                 "still_ft", "still_rps", "settle_s", "min_share", "brake_s",
+                                                 "tries", "gyro_sign", "yaw_source", "v_cap_ft")}
         limits.update(give_up_s=self.give_up_s, imu=use_imu)
         self.session.publish(String(data=json.dumps(dict(
             arena_ft=settings["arena_ft"], mixer=dict(half_track_ft=float(settings["half_track_ft"]), tread_k=self.k),
@@ -295,13 +365,20 @@ class TestPilot(Node):
         self.create_timer(CTRL_DT, self._tick)
 
         width, height = settings["arena_ft"]
-        self._print(f"Floor {width:g} x {height:g} ft, {len(self.floor.boxes)} keep-out boxes, the robot's centre stays "
-                    f"{self.floor.margin:g} ft from all of it. Mixer tread_k {self.k:.3f}.")
+        notes = []
+        if settings.get("_auto_margin"):
+            notes.append(f"margin auto-set to {self.floor.margin:g} ft for small floor")
+        if settings.get("_auto_min_share"):
+            notes.append(f"min_share auto-set to {settings['min_share']:g} so maneuvers fit")
+        extra = f" ({'; '.join(notes)})" if notes else ""
+        self._print(f"Floor {width:g} x {height:g} ft, {len(self.floor.boxes)} keep-out boxes, margin {self.floor.margin:g} ft, "
+                    f"min_share {settings['min_share']:g}, v_cap {self.v_top:.1f} ft/s, tread_k {self.k:.3f}.{extra}")
         for box in self.floor.boxes:
             self._print(f"    keep-out [x0, y0, x1, y1] = {box}")
         self._print(("Heading: starts at " if use_imu else "NO IMU. Heading: the operator's ")
                     + f"{math.degrees(self.first_heading):+.0f} deg when the pilot first gets the robot, "
-                    + ("then follows the IMU." if use_imu else "then the direction of travel only."))
+                    + (f"then follows the IMU ({settings['yaw_source']}, gyro_sign={settings['gyro_sign']:+g})."
+                       if use_imu else "then the direction of travel only."))
         self._print(f"{len(plan)} maneuvers: {', '.join(m['name'] for m in plan)}")
 
     # ── Sensors ───────────────────────────────────────────────────────────
@@ -309,17 +386,25 @@ class TestPilot(Node):
     def _on_position(self, msg):
         if msg.point.z > 0.5:                 # the tracker is coasting: not a fix (as saw_policy_node)
             return
-        self.pos = (float(msg.point.x), float(msg.point.y))
+        x, y = float(msg.point.x), float(msg.point.y)
+        if not (math.isfinite(x) and math.isfinite(y)):
+            self.bad_pos += 1
+            return
+        now = time.monotonic()
+        self.pos = (x, y)
         self.pos_stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
+        self.pos_seen = now
         self._fresh = True
-        self.track.append((time.monotonic(), *self.pos))
+        self.track.append((now, x, y))
 
     def _on_override(self, msg):
         self.override, self.override_t = bool(msg.data), time.monotonic()
 
     def _on_channels(self, msg):
         if len(msg.data) >= 2:
-            self.sticks = (*unmix(float(msg.data[0]), float(msg.data[1]), self.k), time.monotonic())
+            l, r = float(msg.data[0]), float(msg.data[1])
+            if math.isfinite(l) and math.isfinite(r):
+                self.sticks = (*unmix(l, r, self.k), time.monotonic())
 
     def _moved(self, now):
         """Why the robot does not count as standing still, or "" if it does: the mean of the newer
@@ -354,24 +439,30 @@ class TestPilot(Node):
         """Why the pilot may not drive this step: (code, text, silent), or None if it may.
         ``silent``: somebody else may be driving, so not even a zero command is sent."""
         stale = float(self.s["stale_s"])
+        imu_stale = float(self.s.get("imu_stale_s", stale))
         # Rule 1: the driver
         if self.override is None:
-            return "override", "nothing on /nemesis/override yet (is the dashboard running?)", True
+            return "override", "waiting for /nemesis/override (is the dashboard running?)", True
         if self.override:
-            return "override", "the driver has the robot (override on)", True
+            return "override", "waiting for OVERRIDE OFF in dashboard (driver currently has control)", True
         if now - self.override_t > stale:
-            return "stale", f"/nemesis/override has been silent for {now - self.override_t:.1f} s", False
+            return "stale", f"/nemesis/override silent for {now - self.override_t:.1f} s (limit {stale:g} s)", False
         # Rule 2: the sensors
-        if self.pos is None:
-            return "stale", "no position on /nemesis/centroid yet", False
-        age = time.time() - self.pos_stamp
+        if self.pos is None or self.pos_seen is None:
+            return "stale", "waiting for /nemesis/centroid (no vision detection yet)", False
+        age = now - self.pos_seen
+        if self.pos_stamp and self.pos_stamp > 1e9:
+            stamp_age = time.time() - self.pos_stamp
+            if -5.0 < stamp_age < 60.0:
+                age = max(age, stamp_age)
         if age > stale:
-            return "stale", f"our position is {age:.1f} s old (vision lost?)", False
+            return "stale", f"/nemesis/centroid is {age:.1f} s old (limit {stale:g} s; vision lost or coasting?)", False
         if self.use_imu:
             if self.heading.seen is None:
-                return "stale", "nothing on /nemesis/imu yet (start with --no-imu to run without it)", False
-            if now - self.heading.seen > stale:
-                return "stale", f"the IMU is {now - self.heading.seen:.1f} s old (telemetry lost?)", False
+                return "stale", "waiting for /nemesis/imu (check LoRa /dev/ttyACM0, or pass --no-imu)", False
+            imu_age = now - self.heading.seen
+            if imu_age > imu_stale:
+                return "stale", f"/nemesis/imu is {imu_age:.1f} s old (limit {imu_stale:g} s; telemetry lost?)", False
         return None
 
     # ── Saying and sending ────────────────────────────────────────────────
@@ -381,7 +472,8 @@ class TestPilot(Node):
 
     def _event(self, event, maneuver="", detail="", **more):
         self.events.publish(String(data=json.dumps(dict(t=time.time(), event=event, maneuver=maneuver, detail=detail, **more))))
-        self._print(f"{event.upper():15s}{maneuver + ': ' if maneuver else ''}{detail}")
+        tag = f"[{min(self.i + 1, len(self.plan))}/{len(self.plan)}] " if maneuver and self.plan else ""
+        self._print(f"{event.upper():15s}{tag}{maneuver + ': ' if maneuver else ''}{detail}")
 
     def _wait(self, code, text, needs=None):
         """Not driving, and why: a ``waiting`` event when the reason changes, a reminder now and then."""
@@ -389,8 +481,10 @@ class TestPilot(Node):
         self.ready_at = None
         if self._new((code, name)):
             self._event("waiting", name, text, code=code, needs=needs)
-        elif self._new((code, name), every=10.0):
-            self._print(f"{'still waiting':15s}{name}: {text}")
+        elif self._new((code, name), every=4.0):
+            tag = f"[{min(self.i + 1, len(self.plan))}/{len(self.plan)}] " if name else ""
+            imu_info = f" | imu {self.heading.hz:.0f} Hz" if (self.use_imu and self.heading.seen is not None) else ""
+            self._print(f"{'still waiting':15s}{tag}{name}: {text}{imu_info}")
 
     def _new(self, what, every=None):
         """True if ``what`` (a reason for waiting, or being ready) should be announced now: it is
@@ -416,6 +510,12 @@ class TestPilot(Node):
 
     def _tick(self):
         now = time.monotonic()
+        if self._guard_policy and int(self.count_publishers("/policy/channels")) > 0:
+            if self.m is not None:
+                self._abort("another controller appeared on /policy/channels (e.g. saw_policy_node)", brake=False)
+            self._print("ABORT: detected publisher on /policy/channels — stopping test_pilot to prevent /control/channels clash!")
+            self.done = True
+            return
         if self.m is None and self.i >= len(self.plan) and now >= self.brake_until:
             self.done = True                      # the session is over, whoever has the robot
             return
@@ -518,13 +618,13 @@ class TestPilot(Node):
     def _fit(self, want, x, y):
         """Rule 3 for one maneuver at this spot: (the maneuver to play, "", None), or
         (None, why it cannot start, the room it needs)."""
-        k, share = self.k, float(self.s["min_share"])
+        k, share, v_top = self.k, float(self.s["min_share"]), self.v_top
         clear, what = self.floor.clearance(x, y)
         if clear < 0:
-            return None, (f"the robot is at ({x:.1f}, {y:.1f}), {-clear:.1f} ft inside the {self.floor.margin:g} ft "
-                          f"margin of {what}: drive it clear"), dict(ahead_ft=0.0, behind_ft=0.0, all_round=True)
-        ahead, behind, turned = reach(want, k)
-        least = reach(mildest(want, k, share), k)             # what it needs at its shortest and mildest
+            return None, (f"robot at ({x:.1f}, {y:.1f}) is {-clear:.1f} ft inside the {self.floor.margin:g} ft "
+                          f"margin of {what} — drive it clear"), dict(ahead_ft=0.0, behind_ft=0.0, all_round=True)
+        ahead, behind, turned = reach(want, k, v_top=v_top)
+        least = reach(mildest(want, k, share), k, v_top=v_top)             # what it needs at its shortest and mildest
         needs = " and ".join(f"{n:.1f} ft {where}" for n, where in zip(least, ("ahead", "behind")) if n)
         slack = self.heading.slack
         straight = not turned and bool(ahead or behind)
@@ -532,22 +632,23 @@ class TestPilot(Node):
             # A straight drive with a known heading: room along its line, both ways
             a = self.heading.value
             free_ahead, free_behind = self.floor.free(x, y, a, slack), self.floor.free(x, y, a + math.pi, slack)
-            m = fit(want, free_ahead, free_behind, k, share)
+            m = fit(want, free_ahead, free_behind, k, share, v_top=v_top)
             if m is not None:
                 return m, "", None
-            return None, (f"no room: it needs {needs}, and has {free_ahead:.1f} ft ahead and {free_behind:.1f} ft behind "
-                          f"(heading {math.degrees(a):+.0f} deg, give or take {math.degrees(slack):.0f})"), \
+            return None, (f"not enough room — need {needs}, have {free_ahead:.1f} ft ahead & {free_behind:.1f} ft behind "
+                          f"(at ({x:.1f}, {y:.1f}), heading {math.degrees(a):+.0f} deg +/- {math.degrees(slack):.0f} deg)"), \
                 dict(ahead_ft=ahead, behind_ft=behind, all_round=False)
         # One that turns can end up anywhere within its reach. So can a straight one when nobody
         # knows which way the robot faces.
-        m = fit(want, clear, clear, k, share)
+        m = fit(want, clear, clear, k, share, v_top=v_top)
         if m is not None:
             return m, "", None
         if not straight:
-            return None, f"no room: it needs {least[0]:.1f} ft all round, and has {clear:.1f}", \
+            return None, (f"not enough room — need {least[0]:.1f} ft all round, have {clear:.1f} ft from {what} "
+                          f"(at ({x:.1f}, {y:.1f}))"), \
                 dict(ahead_ft=ahead, behind_ft=behind, all_round=True)
         # Heading unknown (no IMU) and no room to find it with the maneuver itself: a short hop first
-        probe = fit(MANEUVERS["heading_probe"], clear, clear, k) if self.probes < int(self.s["tries"]) else None
+        probe = fit(MANEUVERS["heading_probe"], clear, clear, k, v_top=v_top) if self.probes < int(self.s["tries"]) else None
         if probe is not None:
             return probe, "", None
         return None, (f"heading unknown (no IMU) and no room here for a hop to find it ({clear:.1f} ft all round): "
@@ -574,9 +675,19 @@ class TestPilot(Node):
 def main():
     ap = argparse.ArgumentParser(description="Play test drives on /control/channels (see SIM2REAL/README.md).")
     ap.add_argument("--maneuvers", default="standard",
-                    help="a session (standard, quick) or maneuver names separated by commas; "
+                    help="a session (standard, quick, small) or maneuver names separated by commas; "
                          "python SIM2REAL/maneuvers.py lists them")
     ap.add_argument("--settings", help="a YAML whose lines replace those of settings.yaml")
+    ap.add_argument("--floor", metavar="WxH",
+                    help="floor size override in feet (e.g. 20x16, 24x24, or battlebox); "
+                         "auto-adapts margin and min_share on floors < 36 ft")
+    ap.add_argument("--margin", type=float, metavar="FT", help="override safety margin from walls/keep-outs (ft)")
+    ap.add_argument("--min-share", type=float, metavar="SHARE",
+                    help="minimum throttle share allowed to fit the floor (0.1..1.0)")
+    ap.add_argument("--settle", type=float, metavar="S", help="override settle_s wait before each maneuver")
+    ap.add_argument("--gyro-sign", type=float, choices=(-1.0, 1.0), help="override IMU gyro_sign (+1 or -1)")
+    ap.add_argument("--v-cap", type=float, metavar="FT_S",
+                    help="override top speed used in pre-check reach calculation (ft/s)")
     ap.add_argument("--no-imu", action="store_true",
                     help="run without /nemesis/imu: no stale-IMU rule, heading from --heading and the direction of travel")
     ap.add_argument("--heading", type=float, metavar="DEG",
@@ -584,11 +695,37 @@ def main():
                          "(default: initial_heading_deg in the settings)")
     ap.add_argument("--give-up", type=float, metavar="S",
                     help="skip a maneuver that could not start for this long (default: give_up_s in the settings)")
+    ap.add_argument("-real", "--real", action="store_true",
+                    help="arm publishing drive commands to /control/channels for the real robot")
+    ap.add_argument("--dry", action="store_true",
+                    help="allow publishing on an isolated dry-run ROS domain (used by SIM2REAL/run.sh --dry)")
     args = ap.parse_args()
+    if not (args.real or args.dry):
+        ap.error("refusing to send commands to the robot without -real (pass -real, or --dry for a dry run)")
 
+    def _on_term(_signum, _frame):
+        raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM, _on_term)
+
+    settings = load_settings(args.settings, floor=args.floor, margin=args.margin, min_share=args.min_share,
+                             settle=args.settle, gyro_sign=args.gyro_sign, v_cap=args.v_cap)
     rclpy.init()
-    node = TestPilot(load_settings(args.settings), session(args.maneuvers), use_imu=not args.no_imu,
-                     heading_deg=args.heading, give_up_s=args.give_up)
+    node = TestPilot(settings, session(args.maneuvers), use_imu=not args.no_imu,
+                     heading_deg=args.heading, give_up_s=args.give_up, guard_policy=bool(args.real))
+    if args.real:
+        # Guard against colliding with saw_policy_node or self_calibrate.py via channel_mux
+        t_chk = time.monotonic() + 0.5
+        while rclpy.ok() and time.monotonic() < t_chk:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        n_pol = int(node.count_publishers("/policy/channels"))
+        if n_pol > 0:
+            node._print(
+                f"REFUSING to run: detected {n_pol} publisher(s) on /policy/channels "
+                "(stop saw_policy_node / self_calibrate.py before running test_pilot.py -real!)."
+            )
+            node.destroy_node()
+            rclpy.shutdown()
+            raise SystemExit(2)
     try:
         while rclpy.ok() and not node.done:
             rclpy.spin_once(node, timeout_sec=0.1)

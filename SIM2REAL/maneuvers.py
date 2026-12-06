@@ -40,7 +40,7 @@ if _SIM_DIR not in sys.path:
 from config import CTRL_DT, SAW_DR, V_MAX_FT, YAW_RATE_MAX        # noqa: E402
 
 # The fastest the simulator lets our robot be: the top of its training ranges.
-V_TOP = V_MAX_FT * SAW_DR["v_max"][1]                                         # 24.9 ft/s
+V_TOP = V_MAX_FT * SAW_DR["v_max"][1]                                         # 22.2 ft/s
 YAW_TOP = YAW_RATE_MAX * max(SAW_DR["yaw"][1], SAW_DR["yaw_gain"][1])         # 8.6 rad/s
 
 COAST_S = 0.5         # stopping allowance: the robot is taken to keep its speed this long after the command ends
@@ -99,6 +99,10 @@ SESSIONS = {
                  "arc_left", "arc_right",
                  "spin_ccw_0.3", "spin_cw_0.3", "spin_ccw_0.6", "spin_cw_0.6", "spin_ccw_1.0", "spin_cw_1.0"],
     "quick": ["still", "step_fwd_0.6", "step_rev_0.6", "spin_ccw_0.6", "spin_cw_0.6"],
+    "small": ["still",
+              "step_fwd_0.3", "step_rev_0.3", "step_fwd_0.6", "step_rev_0.6",
+              "arc_left", "arc_right",
+              "spin_ccw_0.3", "spin_cw_0.3", "spin_ccw_0.6", "spin_cw_0.6", "spin_ccw_1.0", "spin_cw_1.0"],
 }
 
 
@@ -140,16 +144,16 @@ def _sent(m, k):
     return m["throttle"] / over, m["turn"] / over
 
 
-def reach(m, k):
+def reach(m, k, v_top=V_TOP):
     """The most maneuver m can move and turn the robot, were it as fast as the simulator allows
-    (V_TOP, YAW_TOP) and at that speed from the first instant until COAST_S after the command
+    (v_top, YAW_TOP) and at that speed from the first instant until COAST_S after the command
     ends: (ahead_ft, behind_ft, turn_rad).
 
     A straight drive needs its distance ahead of the robot (behind, in reverse; both for a
     doublet). One that turns can end up anywhere within that distance, so it reports the same
     distance both ways and the pilot gives it that much room all round."""
     throttle, turn = _sent(m, k)
-    far = abs(throttle) * V_TOP * (m["hold_s"] + COAST_S)
+    far = abs(throttle) * v_top * (m["hold_s"] + COAST_S)
     turned = abs(turn) * YAW_TOP * (_on_s(m) + COAST_S)
     if turn:
         far = max(far, SPIN_ROOM_FT)
@@ -162,11 +166,11 @@ def reach(m, k):
 def mildest(m, k, min_share=1.0):
     """m at the shortest hold and the lowest level fit() will go down to."""
     throttle, turn = _sent(m, k)
-    share = min(1.0, m.get("min_share", min_share))
+    share = min(1.0, max(0.05, m.get("min_share", min_share)))
     return dict(m, hold_s=min(m["hold_s"], m.get("min_hold_s", MIN_HOLD_S)), throttle=throttle * share, turn=turn * share)
 
 
-def fit(m, ahead_ft, behind_ft, k, min_share=1.0):
+def fit(m, ahead_ft, behind_ft, k, min_share=1.0, v_top=V_TOP):
     """Maneuver m as it can be played with this much free floor ahead of and behind the robot.
 
     First the hold is shortened, down to MIN_HOLD_S (or the maneuver's own "min_hold_s"). If
@@ -174,22 +178,26 @@ def fit(m, ahead_ft, behind_ft, k, min_share=1.0):
     was asked (1.0: never lowered; a maneuver's own "min_share" wins). Returns the maneuver to
     play, or None when even its mildest form does not fit."""
     m = dict(m)
-    ahead, behind, _ = reach(m, k)
+    ahead, behind, _ = reach(m, k, v_top=v_top)
     if ahead <= ahead_ft and behind <= behind_ft:
         return m
     low = mildest(m, k, min_share)
-    low_ahead, low_behind, _ = reach(low, k)
+    low_ahead, low_behind, _ = reach(low, k, v_top=v_top)
     if low_ahead > ahead_ft or low_behind > behind_ft or not m["throttle"]:
         return None
     room = min(free for need, free in ((ahead, ahead_ft), (behind, behind_ft)) if need)
+    if room <= 0.0:
+        return None
     throttle, turn = _sent(m, k)
-    hold = room / (abs(throttle) * V_TOP) - COAST_S
-    if hold < low["hold_s"]:                    # too short to measure anything: slow it down instead
-        share = room / (abs(throttle) * V_TOP * (low["hold_s"] + COAST_S))
-        hold = low["hold_s"]
-        m["throttle"] = math.copysign(math.floor(abs(throttle) * share * 1000) / 1000, throttle)
+    hold = room / (abs(throttle) * v_top) - COAST_S
+    hold_stepped = round(CTRL_DT * math.floor(hold / CTRL_DT + 1e-9), 4)
+    if hold_stepped < low["hold_s"] - 1e-9:     # too short to measure anything: slow it down instead
+        share = min(1.0, room / (abs(throttle) * v_top * (low["hold_s"] + COAST_S)))
+        hold_stepped = low["hold_s"]
+        scaled = max(0.05, math.floor(abs(throttle) * share * 1000) / 1000)
+        m["throttle"] = math.copysign(scaled, throttle)
         m["turn"] = turn * share
-    m["hold_s"] = round(CTRL_DT * math.floor(hold / CTRL_DT + 1e-9), 4)
+    m["hold_s"] = hold_stepped
     return m
 
 

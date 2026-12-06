@@ -75,7 +75,7 @@ import torch
 from config import (
     DEVICE, ARENA_FT, WALL_CLAMP_IN, DT, CTRL_DT, MAX_STEPS, V_MAX_FT, YAW_RATE_MAX, GRIP_STATIC_FT, ALPHA_MAX_RPS2,
     OUR_WEAPON_REACH, OUR_WEAPON_TIP_RANGE, GAMMA_SAW, MPH2FT, R_SAW_WALL_HIT, R_SAW_WALL_PER_S, R_ACTION_RATE,
-    K_FLANK, FLANK_FAR, FLANK_NEAR, K_APPROACH, BODY_RESTITUTION, SAW_RAY_RANGE_FT,
+    K_FLANK, FLANK_FAR, FLANK_NEAR, K_APPROACH, BODY_RESTITUTION, RAY_RANGE_FT, SAW_RAY_RANGE_FT,
     SAW_OBS_DIM, SAW_ACT_DIM, SAW_DR, DR_REVERSE, DR_CMD_DROP_P, DR_TRACK_LOSS_HZ, TRACK_LOSS_S,
     NO_ARM_READING_P, NO_BLADE_READING_P, DR_TREAD_SHARE, TRACK_LOSS_WHO, TRACK_LOSS_TOUCHING, DR_HDG_KICK,
     DR_OUR_HALF_LEN, DR_OUR_HALF_WID, DR_EN_HALF_LEN, DR_EN_HALF_WID,
@@ -87,7 +87,7 @@ from config import (
     DMG_VERT, DMG_HAMMER_SAW, DMG_HAMMER_BLOW, DMG_CLASH, DMG_SPINNER,
     RETREAT_S, RETREAT_FT, R_RETREAT_PER_FT, R_RAM_PER_S, R_SLOW_PER_S, WALL_FRICTION,
     REBITE_S, CLASH_KEEP, KNOCK_VERT_FT_S, KNOCK_SPIN_FT_S, KNOCK_CLASH_FT_S, KNOCK_RECOIL, KNOCK_YAW, HORIZ_SIDEWAYS,
-    STUN_S, AIR_S, BLOW_STUN_S, STUN_TRACTION, DR_SQUEEZE_YAW, SQUEEZE_GAP_FT, HAZARD_DMG_PER_S, HAZARD_DMG_ENTER, R_DAMAGE, R_TAKEN_SHARE, ATTACK_IN_DMG, PTS_MARGIN, STRIKE_S,
+    STUN_S, AIR_S, BLOW_STUN_S, STUN_TRACTION, DR_SQUEEZE_YAW, SQUEEZE_GAP_FT, HAZARD_DMG_PER_S, HAZARD_DMG_ENTER, R_DAMAGE, R_TAKEN_SHARE, R_HIT_TAKEN, R_FIRST_HIT, R_CLEAN_BONUS, ATTACK_IN_DMG, PTS_MARGIN, STRIKE_S,
     FIGHT_LEN_S, R_PASSIVE_PER_S, PASSIVE_FT, PASSIVE_CLOSE_FT_S, PASSIVE_PTS_PER_S,
     SPAWN_CLEAR_FT, SPAWN_PINNED, SPAWN_CORNERED, SPAWN_CONTACT, SPAWN_PINNING, angle_wrap,
     SAW_OBS_RING, CAMERA_PERIOD_STEPS, BELL_SHORT_P, BELL_FACE_RAD, PRESS_V_CAP_MPH, R_FOUL, DR_HAMMER_REACH,
@@ -391,16 +391,20 @@ class SawEnv(BattleEnv):
         return CAMERA_PERIOD_STEPS if period is None else int(period)
 
     def _observer_kw(self):
+        if self.legacy_obs:
+            return dict(wall_rays_fn=None, ray_range=RAY_RANGE_FT)
         return dict(wall_rays_fn=saw_walls.ray_distances, ray_range=SAW_RAY_RANGE_FT)
 
     def __init__(self, n, stage="combat", p=0.0, auto_reset=True, scenario=None, arm_gate=None, p_range=None,
-                 gate_rule="heading"):
+                 gate_rule="heading", legacy_obs=False):
         f = lambda *shape: torch.zeros(*shape, device=DEVICE)
         b = lambda: torch.zeros(n, dtype=torch.bool, device=DEVICE)
         full = lambda v: torch.full((n,), v, device=DEVICE)
         # The field, the gate and what they need are in place before
         # BattleEnv.__init__, because that resets every fight
         self._selfplay = None
+        self.rl_opponent = None
+        self.legacy_obs = bool(legacy_obs)
         self.scenario = scenario or Scenario()
         self.swings_3min = None      # a fixed swing budget per three minutes in place of ARM_SWINGS_3MIN (the trainer's --swings-3min)
         self.gate_shrink = None      # ft: the gate's safety margin on a landing in place of saw_gate.GATE_SHRINK_FT
@@ -408,6 +412,19 @@ class SawEnv(BattleEnv):
         self.gate_run = torch.zeros(n, dtype=torch.long, device=DEVICE)
         self.r_retreat, self.r_ram, self.r_slow = R_RETREAT_PER_FT, R_RAM_PER_S, R_SLOW_PER_S   # saw-v9 tempo charges
         self.r_foul = R_FOUL         # what a swing on the floor or on their weapon side costs (the trainer's --foul)
+        self.r_taken_share = R_TAKEN_SHARE
+        self.r_hit_taken = R_HIT_TAKEN
+        self.r_first_hit = R_FIRST_HIT
+        self.r_clean_bonus = R_CLEAN_BONUS
+        self.r_passive = R_PASSIVE_PER_S
+        # Opt-in tactical reward extensions (default 0.0 -> off unless enabled via CLI)
+        self.r_pin = 0.0                # secondary flank wall-pin reward per second
+        self.pin_max_s = 5.0            # max seconds rewarded per pin before overstay penalty & cooldown
+        self.pin_cd_range = (5.0, 10.0) # randomized non-pin cooldown (s) before pin reward re-arms
+        self.r_axis_avoid = 0.0         # charge-corridor avoidance weight (potential + centerline linger)
+        self.r_wall_slam = 0.0          # quadratic v^2 self-inflicted high-speed wall-slam penalty (> 4 ft/s)
+        self.no_stun_wall = False       # mask RW_WALL penalties while stunned/launched (o_stun > 0)
+        self.r_blade_idle = 0.0         # per-second penalty when blade command drops below 0.85 (prevents blade-off cheat)
         self.arm_gate = True if arm_gate is None else bool(arm_gate)
         self.gate_rule = gate_rule                       # what the gate asks with no heading reading (ArmGate.open)
         self.p_range = p_range
@@ -433,6 +450,9 @@ class SawEnv(BattleEnv):
         self.o_squeezed, self.e_squeezed = b(), b()      # jammed between a wall and the other robot
         self.squeeze_yaw = full(1.0)                     # share of yaw authority left when that happens
         self.o_on_wall, self.o_on_hazard = b(), b()
+        self.pin_s, self.pin_cd = f(n), f(n)
+        self.pin_latched = b()
+        self._o_wall_gap = full(24.0)
         self.retreat, self.last_dist = f(n), f(n)        # seconds of backing-off time left after a swing; distance last step
         self.spot = torch.full((n,), FREE, dtype=torch.long, device=DEVICE)   # how this fight opened
         self.tally = f(n, TALLY_N)
@@ -548,6 +568,12 @@ class SawEnv(BattleEnv):
         self.hdg_sigma[idx] = torch.deg2rad(_U(k, *HDG_SENSE_SIGMA_DEG))
         self.hdg_err[idx] = 0.0
         self.hdg_drop[idx] = True
+        self.pin_s[idx] = 0.0
+        self.pin_cd[idx] = 0.0
+        self.pin_latched[idx] = False
+        self._o_wall_gap[idx] = 24.0
+        if self.rl_opponent is not None:
+            self.rl_opponent.reset(idx, self)
 
     def _gate_cal(self, idx):
         """The gate's calibration for the fights ``idx``, from the robot as
@@ -904,6 +930,8 @@ class SawEnv(BattleEnv):
         throttle, omega = self.opponents.act(self.ex, self.ey, self.ea, self.evx,
                                              self.ox, self.oy, self.enemy,
                                              blade=torch.where(self.saw_e.dead, 1.0, self.saw_e.blade))
+        if self.rl_opponent is not None:
+            throttle, omega = self.rl_opponent.act(self, throttle, omega)
         if self.selfplay is None:
             self.en_cmd[:, 0], self.en_cmd[:, 1] = throttle, omega
             return
@@ -957,12 +985,17 @@ class SawEnv(BattleEnv):
             traction=torch.where(o_out, STUN_TRACTION, 1.0),
             yaw_scale=(1.0 - so.gyro * so.blade) * torch.where(self.o_squeezed, self.squeeze_yaw, one),
             scrape_walls=True, free=o_fly, sliding=o_out & ~o_fly, wall_in=torch.minimum(self.o_len, self.o_wid))
+        e_yaw_gyro = (1.0 - se.gyro * se.blade).clamp(min=0.12)
+        # Heavy 250lb vertical/drum gyro precession lifts an inside wheel when turning at speed,
+        # bleeding drive & lateral traction unless the driver slows down to pivot (point-and-shoot).
+        e_turn_load = (se.gyro * se.blade * (self.e_omega.abs() / (self.enemy.yaw_cap * e_yaw_gyro).clamp(min=0.3))).clamp(0.0, 1.0)
+        e_wheel_keep = 1.0 - 0.45 * e_turn_load * (self.evx.abs() / 12.0).clamp(0.0, 1.0)
         (self.ex, self.ey, self.ea, self.evx, self.e_omega,
          self.e_drifting, self.e_drift, _) = integrate_robot(
             self.ex, self.ey, self.ea, self.evx, self.e_omega, self.e_drifting, self.e_drift,
             e_thr * ~e_out, en[:, 1] * ~e_out, self.enemy, alive,
-            traction=torch.where(e_out, STUN_TRACTION, 1.0),
-            yaw_scale=(1.0 - se.gyro * se.blade) * torch.where(self.e_squeezed, self.squeeze_yaw, one),
+            traction=torch.where(e_out, STUN_TRACTION, e_wheel_keep),
+            yaw_scale=e_yaw_gyro * torch.where(self.e_squeezed, self.squeeze_yaw, one),
             scrape_walls=True, free=e_fly, sliding=e_out & ~e_fly, wall_in=torch.minimum(self.e_len, self.e_wid))
         self.o_stun = (self.o_stun - DT * alive).clamp(min=0.0)
         self.e_stun = (self.e_stun - DT * alive).clamp(min=0.0)
@@ -1090,28 +1123,31 @@ class SawEnv(BattleEnv):
         self._throw(True, cos_o * v * KNOCK_VERT_FT_S * so.recoil, sin_o * v * KNOCK_VERT_FT_S * so.recoil)
         self.e_stun = torch.maximum(self.e_stun, o_hammer * so.strike * o_energy * BLOW_STUN_S)
 
-        # Their spinner on us. A vert or a drum throws us the way it points.
-        # A horizontal throws us mostly along its blade's travel where it
-        # touched: sideways, and round.
-        f = e_front * ~e_saw * e_blade * se.power
+        # Their spinner on us. Scale throw, spin, stun, flight, and IMU shock by
+        # actual kinetic bite energy (e_energy, proportional to blade^2 above armour
+        # threshold), NOT linear blade speed: a weak/un-spun tap clanks off a 250 lb
+        # robot without launching or stun-locking it, while a full-speed bite hits hard.
+        f = e_front.float() * (~e_saw).float() * e_energy
         hub_x, hub_y = self.ex + cos_e * se.fore, self.ey + sin_e * se.fore
         ux, uy = self.ox - hub_x, self.oy - hub_y
         away = torch.sqrt(ux * ux + uy * uy + 1e-6)
         ux, uy = ux / away, uy / away                                           # hub -> us
         tx = torch.where(e_horiz, -uy * se.turn * HORIZ_SIDEWAYS + ux * (1.0 - HORIZ_SIDEWAYS), cos_e)
         ty = torch.where(e_horiz,  ux * se.turn * HORIZ_SIDEWAYS + uy * (1.0 - HORIZ_SIDEWAYS), sin_e)
-        r = e_vert * e_blade * se.power.sqrt()                                  # a self-play copy's vert on us
+        r = e_vert.float() * e_energy                                           # a self-play copy's vert on us
         wx = tx * f * KNOCK_SPIN_FT_S - cos_e * r * KNOCK_VERT_FT_S
         wy = ty * f * KNOCK_SPIN_FT_S - sin_e * r * KNOCK_VERT_FT_S
-        # The hit's strength sets how long we are in the air and without drive. The spinner
-        # that landed it goes the other way with its recoil share of all three.
-        strength = (e_front.float() + e_vert) * e_energy
+        # Weak bites (<= 0.25 energy) neither stun drive nor lift 250 lb off the floor;
+        # real flight requires a heavy hit (> 0.40 energy).
+        strength = (e_front.float() + e_vert.float()) * e_energy
+        stun_eff = ((strength - 0.25).clamp(min=0.0) ** 1.25) * STUN_S
+        air_eff  = ((strength - 0.40).clamp(min=0.0) ** 1.15) * AIR_S
         self._throw(True, wx, wy,
                     f * spin(hit_x, hit_y, self.ox, self.oy, tx, ty, o_size)
                     + r * spin(e_rx, e_ry, self.ox, self.oy, -cos_e, -sin_e, o_size),
-                    strength * STUN_S, air=strength * AIR_S)
+                    stun_eff, air=air_eff)
         self._throw(False, -wx * se.recoil, -wy * se.recoil,
-                    stun=strength * se.recoil * STUN_S, air=strength * se.recoil * AIR_S)
+                    stun=stun_eff * se.recoil, air=air_eff * se.recoil)
 
         c = clash.float()                                      # weapon on weapon: both go backwards
         ax, ay = dx / dist, dy / dist
@@ -1147,19 +1183,54 @@ class SawEnv(BattleEnv):
         # Walls: running into one costs once, by how hard. Staying on one is
         # charged per control step (_dense_rewards).
         (o_gap, o_hit), (e_gap, _) = self._wall(True), self._wall(False)
+        self._o_wall_gap = o_gap.clamp(min=0.0)
         our_impact = torch.maximum(our_impact, o_hit)
         o_wall = live & (o_gap <= 1e-3)
-        self._add_reward(RW_WALL, -R_SAW_WALL_HIT * (o_wall & ~self.o_on_wall) * our_impact / V_MAX_FT)
+        wall_ok = (o_wall & ~self.o_on_wall) & ((self.o_stun <= 0.0) if self.no_stun_wall else True)
+        self._add_reward(RW_WALL, -R_SAW_WALL_HIT * wall_ok * our_impact / V_MAX_FT)
+        if self.r_wall_slam > 0.0:
+            # Quadratic v^2 self-inflicted wall-slam charge (> 4 ft/s, never while stunned/thrown)
+            excess = ((our_impact - 4.0) / max(V_MAX_FT - 4.0, 1.0)).clamp(min=0.0)
+            self_slam = (o_wall & ~self.o_on_wall) & (self.o_stun <= 0.0)
+            self._add_reward(RW_WALL, -self.r_wall_slam * self_slam.float() * (excess ** 2))
         self.wall_touch |= o_wall
         self.o_on_wall = o_wall
         self.o_squeezed = touching & (o_gap < SQUEEZE_GAP_FT)
         self.e_squeezed = touching & (e_gap < SQUEEZE_GAP_FT)
 
+        if self.r_pin > 0.0:
+            # Secondary flank-only wall-pinning (<= pin_max_s, overstay penalty past pin_max_s,
+            # randomized 5-10 s non-pin cooldown before re-arming so it cannot be micro-tapped)
+            facing_us_pin = -(cos_e * dx + sin_e * dy) / dist
+            nose_on_pin = (cos_o * dx + sin_o * dy) / dist
+            flank_pin = (live & self.opponents.armed & self.e_squeezed
+                         & (facing_us_pin < 0.2) & (nose_on_pin > 0.30) & (self.o_stun <= 0.0))
+            cd_draw = _U(self.n, float(self.pin_cd_range[0]), float(self.pin_cd_range[1]))
+            # Tick cooldown down ONLY while not pinning
+            self.pin_cd = torch.where(flank_pin, self.pin_cd, (self.pin_cd - DT * live.float()).clamp(min=0.0))
+            # Release after a real pin (>= 0.5 s) also triggers full cooldown (blocks micro-tapping)
+            released_real = (~flank_pin) & (self.pin_s >= 0.5) & (self.pin_cd <= 0.0)
+            self.pin_cd = torch.where(released_real, cd_draw, self.pin_cd)
+            # Active reward while armed & within pin_max_s; overstay penalty once latched past pin_max_s
+            active_pin = flank_pin & (~self.pin_latched) & (self.pin_cd <= 0.0)
+            overstay = flank_pin & self.pin_latched
+            self._add_reward(RW_SHAPE, self.r_pin * DT * active_pin.float() - 1.5 * self.r_pin * DT * overstay.float())
+            decayed_pin_s = (self.pin_s - 2.0 * DT).clamp(min=0.0)
+            self.pin_s = torch.where(active_pin, self.pin_s + DT,
+                                     torch.where(flank_pin, self.pin_s, torch.where(released_real, 0.0, decayed_pin_s)))
+            hit_cap = active_pin & (self.pin_s >= self.pin_max_s)
+            self.pin_latched = torch.where(flank_pin, self.pin_latched | hit_cap, False)
+            self.pin_cd = torch.where(hit_cap, cd_draw, self.pin_cd)
+
+        if self.r_axis_avoid > 0.0:
+            corridor = self._charge_corridor()
+            self._add_reward(RW_SHAPE, -self.r_axis_avoid * DT * corridor * (live & (self.o_stun <= 0.0)).float())
+
         # Aggression: out of reach of an armed opponent and not driving at
         # it. Charged by the second, here and on the scorecard (_clock).
         closing = ((cos_o * self.ovx - sin_o * self.o_drift) * dx + (sin_o * self.ovx + cos_o * self.o_drift) * dy) / dist
         passive = live & self.opponents.armed & (dist > PASSIVE_FT) & (closing < PASSIVE_CLOSE_FT_S)
-        self._add_reward(RW_TIME, -R_PASSIVE_PER_S * DT * passive)
+        self._add_reward(RW_TIME, -self.r_passive * DT * passive)
 
         # Hit, back off, come again. For a while after a swing lands, on
         # anything, distance gained is paid and staying on them is charged.
@@ -1173,13 +1244,22 @@ class SawEnv(BattleEnv):
         speed = torch.sqrt(self.ovx ** 2 + self.o_drift ** 2)
         self._add_reward(RW_TIME, -self.r_slow * DT * (1.0 - speed / self.our.v_max.clamp(min=1.0)).clamp(0.0, 1.0)
                          * (live & (self.o_stun <= 0)))
+        if self.r_blade_idle > 0.0:
+            b_cmd01 = (self._blade_sent.clamp(-1.0, 1.0) + 1.0) * 0.5
+            deficit = (0.85 - b_cmd01).clamp(min=0.0) / 0.85
+            self._add_reward(RW_TIME, -self.r_blade_idle * DT * deficit
+                             * (live & (self.o_stun <= 0.0) & ~self.saw_o.jammed).float())
 
         # Score. On the scorecard a unit taken is a unit taken. In the reward
         # what their weapon does to us counts R_TAKEN_SHARE of that: the team
         # wants attacks landed more than fights won. A hazard is nobody's
         # attack and costs in full. A swing that lands on the floor or on
         # their weapon side is one of few, gone for nothing: a small charge.
-        self._add_reward(RW_OUTCOME, R_DAMAGE * (dealt - R_TAKEN_SHARE * hurt - burnt) - self.r_foul * (o_floor + o_side))
+        unscathed = self.tally[:, T_TAKEN] < 0.5
+        dealt_eff = dealt * torch.where(unscathed, 1.0 + self.r_clean_bonus, 1.0)
+        hit_pen = self.r_hit_taken * e_bit.float() + self.r_first_hit * (unscathed & e_bit).float()
+        self._add_reward(RW_OUTCOME, R_DAMAGE * (dealt_eff - self.r_taken_share * hurt - burnt)
+                         - hit_pen - self.r_foul * (o_floor + o_side))
         self.tally[:, :T_REQ] += torch.stack([
             o_vert.float(), o_hammer.float(), o_blow, o_floor, (clash | stalled).float(), e_bit.float() + e_blow,
             dealt, hurt + burnt, self.o_squeezed * DT, on_hazard * DT, (live & (self.o_stun > 0)) * DT, passive * DT,
@@ -1257,10 +1337,11 @@ class SawEnv(BattleEnv):
         noise = lambda sigma: torch.randn(sel.numel(), device=DEVICE) * sigma
         arm = (weapon.arm[sel] + noise(ARM_NOISE)).clamp(0.0, 1.0)
         blade = (weapon.blade[sel] + noise(BLADE_NOISE)).clamp(0.0, 1.0)
+        absent = -1.0 if self.legacy_obs else 0.0
         if no_arm is not None:
-            arm = torch.where(no_arm[sel], 0.0, arm)
+            arm = torch.where(no_arm[sel], absent, arm)
         if no_blade is not None:
-            blade = torch.where(no_blade[sel], 0.0, blade)
+            blade = torch.where(no_blade[sel], absent, blade)
         return torch.stack([prev_action[sel, 2], prev_action[sel, 3], arm, blade,
                             half_len[sel] - 2.0, half_wid[sel] - 2.0], dim=1)
 
@@ -1333,6 +1414,8 @@ class SawEnv(BattleEnv):
                              left.clamp(min=0).float() * DT / 180.0, open_.float(),
                              (kind == W_VERT).float(), (kind == W_DRUM).float(), (kind == W_HORIZ).float(),
                              card["len"] - 2.0, card["wid"] - 2.0], dim=1)
+        if self.legacy_obs:
+            return torch.cat([base, extra, hdg], dim=1)
         tail = torch.stack([has_arm.float(), has_blade.float(),
                             torch.exp(-gap / 2.0), ready.float()], dim=1)
         return torch.cat([base, extra, hdg, tail], dim=1)
@@ -1417,6 +1500,31 @@ class SawEnv(BattleEnv):
 
     # ── Rewards ───────────────────────────────────────────────────────────
 
+    def _charge_corridor(self, use_wall_safe=True):
+        """Smooth [0, 1] threat for sitting inside an armed opponent's active
+        forward charge lane. Conditioned on closing velocity (> 3.5 ft/s) so it
+        is velocity-observable without camera heading, and damped near walls so
+        the policy chooses the open-floor lateral escape side."""
+        dx, dy = self.ex - self.ox, self.ey - self.oy
+        dist = torch.sqrt(dx * dx + dy * dy + 1e-6)
+        rx, ry = dx / dist, dy / dist
+        cos_e, sin_e = torch.cos(self.ea), torch.sin(self.ea)
+        facing_us = -(cos_e * rx + sin_e * ry)
+        evx_w = cos_e * self.evx - sin_e * self.e_drift
+        evy_w = sin_e * self.evx + cos_e * self.e_drift
+        e_closing = -(evx_w * rx + evy_w * ry)
+        d_perp = (sin_e * dx - cos_e * dy).abs()
+        lane_hw = (self.e_wid + self.o_wid + 1.5).clamp(min=2.0)
+        face_f = ((facing_us - 0.60) / 0.35).clamp(0.0, 1.0)
+        close_f = ((e_closing - 3.5) / 8.0).clamp(0.0, 1.0)
+        dist_f = ((16.0 - dist) / 10.0).clamp(0.0, 1.0)
+        lane_f = (1.0 - d_perp / lane_hw).clamp(0.0, 1.0) ** 2
+        out = self.opponents.armed.float() * face_f * close_f * dist_f * lane_f
+        if use_wall_safe:
+            wall_safe = (self._o_wall_gap / 3.0).clamp(0.0, 1.0)
+            out = out * wall_safe
+        return out
+
     def _potential(self):
         """Shaping potential, from the true state. Combat: near the enemy it
         is bad to stand in front of its weapon, and good to be anywhere else
@@ -1431,7 +1539,10 @@ class SawEnv(BattleEnv):
         facing_us = -(torch.cos(self.ea) * rx + torch.sin(self.ea) * ry)    # 1: its nose points at us
         threat = facing_us.clamp(min=0.0) ** 2
         near = ((FLANK_FAR - dist) / (FLANK_FAR - FLANK_NEAR)).clamp(0.0, 1.0)
-        combat = K_FLANK * near * ((1.0 - threat) * aimed - threat)
+        threat_w = 1.5 if (self.r_taken_share > 1.0 or self.r_hit_taken > 0.0 or self.r_first_hit > 0.0) else 1.0
+        combat = K_FLANK * near * ((1.0 - threat) * aimed - threat_w * threat)
+        if self.r_axis_avoid > 0.0:
+            combat = combat - 0.25 * self._charge_corridor(use_wall_safe=False)
         drill  = K_APPROACH * (1.0 - dist / _ARENA_DIAG) * (0.5 + 0.5 * aimed)
         return torch.where(self.opponents.armed, combat, drill)
 
@@ -1443,7 +1554,8 @@ class SawEnv(BattleEnv):
         gate on, the smoothness charge on the arm is on what the gate sent:
         the arm the robot moves, not the request."""
         alive = was_alive.float()
-        self._add_reward(RW_WALL, -R_SAW_WALL_PER_S * CTRL_DT * self.wall_touch.float())
+        touch_ok = self.wall_touch & ((self.o_stun <= 0.0) if self.no_stun_wall else True)
+        self._add_reward(RW_WALL, -R_SAW_WALL_PER_S * CTRL_DT * touch_ok.float())
         now, before = action, self.prev_action
         if self.arm_gate:
             now, before = action.clone(), self.prev_action.clone()

@@ -13,8 +13,11 @@ Server -> page:
 Page -> server:
     {"type": "ready"}                           frame shown: send the next one (the credit)
     {"type": "override", "manual": true|false}
-    {"type": "action", "key": "swap_btn_pressed" | "fight_video_btn_pressed"}
-    {"type": "canvas-click", "x": .., "y": ..}  pixels of the camera frame
+    {"type": "action", "key": "swap_btn_pressed" | "fight_video_btn_pressed" | "clear_homog_clicks" | "reset_homog"}
+    {"type": "calibration-mode", "active": true|false}
+    {"type": "canvas-click", "x": .., "y": ..}  pixels of the camera frame (only in calibration mode)
+    {"type": "set-arena", "width_ft": .., "height_ft": .., "points": [[x,y]x4], "sync_sim2real": bool}
+    {"type": "set-keep-out", "boxes": [[x0,x1,y0,y1], ...]}
 
 Video is credit-based: a page gets one frame, then the next only after it has
 said "ready". Nothing queues behind a slow browser, and no frame is encoded
@@ -54,7 +57,7 @@ MAX_MESSAGE_BYTES = 64 * 1024  # longest message a page may send
 MAX_PAGES = 8                  # open WebSockets at once
 ACTIONS_PER_S = 10             # override / action / canvas-click messages per page per second
 CREDIT_TIMEOUT_S = 2.0         # a page that never said "ready" gets a new frame after this
-ACTIONS = ("swap_btn_pressed", "fight_video_btn_pressed")
+ACTIONS = ("swap_btn_pressed", "fight_video_btn_pressed", "clear_homog_clicks", "reset_homog")
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -408,7 +411,7 @@ class WebServer:
                 page.credit = True
                 self.frame_wanted.set()
             return
-        if kind not in ("override", "action", "canvas-click"):
+        if kind not in ("override", "action", "calibration-mode", "canvas-click", "set-arena", "set-keep-out"):
             return page.bad(f"unknown type {str(kind)[:40]!r}")
         if not page.allow_action(time.monotonic()):
             return page.bad(f"more than {ACTIONS_PER_S} actions a second")
@@ -424,6 +427,36 @@ class WebServer:
                 if key not in ACTIONS:
                     return page.bad(f"unknown action {str(key)[:40]!r}")
                 self.app.handle_action(key, who=page.peer)
+            elif kind == "calibration-mode":
+                active = message.get("active")
+                if not isinstance(active, bool):
+                    return page.bad("calibration-mode without a true/false 'active'")
+                self.app.set_calibration_mode(active, who=page.peer)
+            elif kind == "set-arena":
+                w = message.get("width_ft")
+                h = message.get("height_ft")
+                raw_pts = message.get("points")
+                sync = bool(message.get("sync_sim2real", True))
+                if not (is_number(w) and is_number(h) and float(w) > 0 and float(h) > 0):
+                    return page.bad("set-arena needs positive numeric width_ft and height_ft")
+                if not isinstance(raw_pts, list) or len(raw_pts) != 4:
+                    return page.bad("set-arena needs exactly 4 [x, y] points")
+                pts = []
+                for p in raw_pts:
+                    if not (isinstance(p, (list, tuple)) and len(p) == 2 and is_number(p[0]) and is_number(p[1])):
+                        return page.bad("set-arena points must be [x, y] numeric pairs")
+                    pts.append((float(p[0]), float(p[1])))
+                self.app.set_arena(float(w), float(h), pts, sync_sim2real=sync)
+            elif kind == "set-keep-out":
+                raw_boxes = message.get("boxes")
+                if not isinstance(raw_boxes, list) or len(raw_boxes) > 512:
+                    return page.bad("set-keep-out needs a list of [x0, x1, y0, y1] boxes")
+                boxes = []
+                for b in raw_boxes:
+                    if not (isinstance(b, (list, tuple)) and len(b) == 4 and all(is_number(v) for v in b)):
+                        return page.bad("set-keep-out boxes must be [x0, x1, y0, y1] numeric 4-tuples")
+                    boxes.append([float(v) for v in b])
+                self.app.set_keep_out(boxes)
             else:
                 x, y = message.get("x"), message.get("y")
                 if not (is_number(x) and is_number(y)):

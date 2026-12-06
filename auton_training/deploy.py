@@ -34,10 +34,15 @@ import torch
 import saw_walls
 from agent import load_agent, gate_from_meta
 from config import (
-    ARENA_FT, ARM_SWITCH, CTRL_DT, DEVICE, DT, ENEMY_VEL_WINDOW, N_RAYS, OUR_WEAPON_TIP_RANGE, PHYS_PER_CTRL,
-    RAY_RANGE_FT, SAW_RAY_RANGE_FT, RAY_STEP_FT, SAW_ACT_DIM, SAW_OBS_DIM, V_MAX_FT, WALL_CLAMP_IN, YAW_RATE_MAX, angle_wrap,
+    ARENA_FT, ARM_SWITCH, CTRL_DT, DEVICE, DRIVE_ACT_DIM, DT, ENEMY_VEL_WINDOW, N_RAYS, OUR_WEAPON_TIP_RANGE,
+    PHYS_PER_CTRL, RAY_RANGE_FT, SAW_RAY_RANGE_FT, RAY_STEP_FT, SAW_ACT_DIM, SAW_OBS_DIM, V_MAX_FT, WALL_CLAMP_IN,
+    YAW_RATE_MAX, angle_wrap,
 )
-from saw_gate import ArmGate, CAL_KEYS, GATE_BLADE_TAU_S, G_FIRING, G_RETRACT, W_NONE, W_VERT, W_DRUM, W_HORIZ
+from drive_env import build_drive_obs, drive_strike_window
+from saw_gate import (
+    ArmGate, CAL_KEYS, GATE_BLADE_TAU_S, G_FIRING, G_PARKED, G_RETRACT, GateCal,
+    W_NONE, W_VERT, W_DRUM, W_HORIZ,
+)
 
 WEAPON_KINDS = {"none": W_NONE, "vert": W_VERT, "drum": W_DRUM, "horizontal": W_HORIZ}
 
@@ -212,6 +217,9 @@ class HeadingEstimator:
         self.launched = False
         self.corrections = 0                                 # nudges from the track so far
         self.relaunched = False                              # heading snapped from unambiguous throttle travel
+        self.last_innovation_rad = 0.0                       # latest vision-vs-heading angular innovation (rad)
+        self.mismatch_streak = 0                             # consecutive non-overlapping clear straight drives with |by_throttle| > 0.7 rad
+        self._last_mismatch_age = -10 ** 9
 
     def update(self, x, y, fresh, gyro, dyaw, throttle, enemy_dist=None):
         """One control step. ``x, y`` our position fix (ft) and whether it is
@@ -251,6 +259,7 @@ class HeadingEstimator:
         fwd = float(angle_wrap(course - then))               # if the nose led
         back = float(angle_wrap(course + math.pi - then))    # if the tail did
         near = fwd if abs(fwd) <= abs(back) else back
+        self.last_innovation_rad = float(near)
         # Unambiguous straight drive away from opponent: recovers from wrong start heading OR
         # mid-fight gyro-saturation / IMU reset flipovers (> max_step error)
         thr = [h[3] for h in span_hist]
@@ -259,6 +268,13 @@ class HeadingEstimator:
         if pulling and clear and max(abs(h[2]) for h in span_hist) <= min(self.max_gyro, 1.5):
             self.launched = True
             by_throttle = fwd if thr[0] > 0 else back
+            self.last_innovation_rad = float(by_throttle)
+            if age0 >= self._last_mismatch_age:
+                if abs(by_throttle) > 0.7:
+                    self.mismatch_streak += 1
+                    self._last_mismatch_age = age1
+                else:
+                    self.mismatch_streak = 0
             if abs(by_throttle) > self.max_step:
                 self._shift(by_throttle)
                 self.relaunched = True
@@ -307,25 +323,42 @@ class Command:
 
 
 class SawPilot:
-    """A saw checkpoint with everything the simulator wraps round it: the
-    observation (48 columns in saw-v11, 44 for legacy checkpoints), the arm
-    gate, the fight clock and the tread mixer. One robot. ``step`` is called
-    once per CTRL_DT."""
+    """A saw (act_dim=4) or drive-only (act_dim=2) checkpoint with everything
+    the simulator wraps round it: observation builder, arm gate (for saw),
+    fight clock, and tread mixer. One robot. ``step`` is called once per CTRL_DT.
 
-    def __init__(self, checkpoint, cfg=None, arena=None):
+    When running an existing ``rules == "saw"`` checkpoint in drive-only mode
+    (human operates the weapon), pass ``drive_only_spoof=True`` to hold
+    ``gate.blade_est = 1.0``, ``gate.fires = 0`` and keep ``ArmGate`` parked so
+    the policy never stalls waiting for a blade reading or burns ghost swings.
+    """
+
+    def __init__(self, checkpoint, cfg=None, arena=None, drive_only_spoof=False):
         self.agent, self.meta = load_agent(str(checkpoint), DEVICE)
-        if self.meta.get("rules") != "saw" or self.agent.act_dim != SAW_ACT_DIM:
-            raise ValueError(f"{checkpoint} is not a saw policy ({self.meta.get('rules')} rules, "
-                             f"{self.agent.act_dim} actions); this pilot runs SAW_* checkpoints")
+        self.rules = self.meta.get("rules", "classic")
+        is_saw = (self.rules == "saw" and self.agent.act_dim == SAW_ACT_DIM)
+        is_drive = (self.rules == "drive" and self.agent.act_dim == DRIVE_ACT_DIM)
+        if not (is_saw or is_drive):
+            raise ValueError(f"{checkpoint} is not a saw or drive policy ({self.rules} rules, "
+                             f"{self.agent.act_dim} actions); this pilot runs SAW_* or DRIVE_* checkpoints")
+        self.drive_only = is_drive
+        self.drive_only_spoof = bool(drive_only_spoof) and is_saw
         self.cfg = cfg or PilotConfig()
         self.arena = arena or Arena()
-        self.gated = gate_from_meta(self.meta)
+        self.gated = is_saw and gate_from_meta(self.meta)
         self.gate_rule = self.meta.get("gate_rule") or "heading"
         self.gate_persist = int(self.meta.get("gate_persist") or 1)
         self.gate = ArmGate(1)
         # Treads: full throttle and full turn together ask one side for more than its top speed
         self.tread_k = self.cfg.half_track * YAW_RATE_MAX / V_MAX_FT
         self.reset()
+
+    def _pin_spoof_gate(self):
+        """Hold gate ready & parked when driving a 4-action SAW policy with weapon off."""
+        self.gate.blade_est.fill_(1.0)
+        self.gate.fires.zero_()
+        self.gate.phase.fill_(G_PARKED)
+        self.gate.latch.fill_(False)
 
     def reset(self):
         """A new fight, from the bell: memory cleared, arm parked, blade
@@ -334,16 +367,19 @@ class SawPilot:
         row = lambda v, dtype=torch.float32: torch.tensor([v], dtype=dtype, device=DEVICE)
         self.state = self.agent.initial_state(1, DEVICE)
         self.fresh = True
-        self.prev_action = torch.zeros(1, SAW_ACT_DIM, device=DEVICE)
+        self.prev_action = torch.zeros(1, self.agent.act_dim, device=DEVICE)
         self.own_hist = self.other_hist = None
         self.hist_ptr = 0
         self.steps = 0                                       # physics steps since the bell
         self.horizon = int(round(cfg.fight_s / DT))
         self.cal = {k: row(float(getattr(cfg, k))) for k in CAL_KEYS}
+        self.cal_obj = GateCal(**self.cal)
         self.gate.reset(torch.zeros(1, dtype=torch.long, device=DEVICE), row(int(cfg.swings), torch.long), self.cal)
+        if self.drive_only_spoof:
+            self._pin_spoof_gate()
         self.gate_run = 0
         self.gate_open = torch.zeros(1, dtype=torch.bool, device=DEVICE)
-        self.blade_sent, self.thr_sent = row(-1.0), row(0.0)
+        self.blade_sent, self.thr_sent = row(1.0 if self.drive_only_spoof else -1.0), row(0.0)
         self.card = dict(kind=row(WEAPON_KINDS[cfg.opp_kind], torch.long), len=row(cfg.opp_half_len),
                          wid=row(cfg.opp_half_wid), fore=row(cfg.opp_fore), rad=row(cfg.opp_rad),
                          wide=row(cfg.opp_wide))
@@ -357,11 +393,17 @@ class SawPilot:
         read as one huge jump) and the last drive command is taken as none.
         Nobody knows what the weapon did meanwhile: a swing in progress is
         taken back, and the blade has to be spun up again before the gate
-        opens."""
+        opens (unless running in drive-only mode)."""
         self.steps += int(round(max(0.0, paused_s) / DT))
         self.own_hist = self.other_hist = None
         self.prev_action[:, 0:2] = 0.0
         self.thr_sent = torch.zeros_like(self.thr_sent)
+        if self.drive_only:
+            return
+        if self.drive_only_spoof:
+            self._pin_spoof_gate()
+            self.gate_run = 0
+            return
         self.gate.force_retract(torch.ones(1, dtype=torch.bool, device=DEVICE))
         # Decay blade estimate conservatively on brief pauses instead of zeroing after a 1 s vision flicker
         if paused_s > 3.0:
@@ -374,10 +416,8 @@ class SawPilot:
     def time_left(self):
         return max(0, self.horizon - self.steps) * DT
 
-    def _observe(self, x, y, ex, ey, a, gyro, arm_read, blade_read):
-        """saw_env.SawEnv._observe for one robot, on its real sensors."""
-        cfg = self.cfg
-        first = self.fresh                       # the first observation of the fight
+    def _base24(self, x, y, ex, ey, a, gyro, analytical=True):
+        """Shared 24-column base Observer vector on real sensors."""
         seed = self.own_hist is None             # the position histories start here (fight start, or resume)
         if seed:
             self.own_hist = torch.stack([x, y], dim=1).unsqueeze(1).repeat(1, ENEMY_VEL_WINDOW, 1)
@@ -403,12 +443,7 @@ class SawPilot:
         fwd, left = (dx * cos_a + dy * sin_a) / dist, (-dx * sin_a + dy * cos_a) / dist
         half = ARENA_FT / 2
         prev = self.prev_action
-        v11 = self.agent.obs_dim >= SAW_OBS_DIM
-        has_arm = arm_read > -0.5
-        has_blade = blade_read > -0.5
-        arm_col = torch.where(has_arm, arm_read, 0.0) if v11 else arm_read
-        blade_col = torch.where(has_blade, blade_read, 0.0) if v11 else blade_read
-        base = torch.cat([torch.stack([
+        return torch.cat([torch.stack([
             (x - half) / half, (y - half) / half,
             sin_a, cos_a,
             speed / V_MAX_FT,
@@ -420,7 +455,37 @@ class SawPilot:
             (( evx_w * cos_a + evy_w * sin_a) / V_MAX_FT).clamp(-1.5, 1.5),
             ((-evx_w * sin_a + evy_w * cos_a) / V_MAX_FT).clamp(-1.5, 1.5),
             (ex - half) / half, (ey - half) / half,
-        ], dim=1), self.arena.rays(x, y, a, analytical=v11),
+        ], dim=1), self.arena.rays(x, y, a, analytical=analytical)], dim=1)
+
+    def _observe_drive(self, x, y, ex, ey, a, gyro):
+        """drive_env.DriveEnv._observe for one robot, on its real sensors (37 dims)."""
+        base24 = self._base24(x, y, ex, ey, a, gyro, analytical=True)
+        gap_legal, in_window = drive_strike_window(base24, self.card, self.cal_obj)
+        self.gate_open = in_window
+        left_steps = torch.tensor([max(0, self.horizon - self.steps)], dtype=torch.float32, device=DEVICE)
+        time_left_norm = left_steps * DT / 180.0
+        own_len = torch.full_like(x, self.cfg.half_len)
+        own_wid = torch.full_like(x, self.cfg.half_wid)
+        return build_drive_obs(base24, own_len, own_wid, time_left_norm, self.card, gap_legal, in_window)
+
+    def _observe(self, x, y, ex, ey, a, gyro, arm_read, blade_read):
+        """SawEnv._observe or DriveEnv._observe for one robot, on its real sensors."""
+        if self.drive_only:
+            return self._observe_drive(x, y, ex, ey, a, gyro)
+        cfg = self.cfg
+        first = self.fresh                       # the first observation of the fight
+        v11 = self.agent.obs_dim >= SAW_OBS_DIM
+        base24 = self._base24(x, y, ex, ey, a, gyro, analytical=v11)
+        prev = self.prev_action
+        if self.drive_only_spoof:
+            arm_read = torch.full_like(arm_read, -1.0)
+            blade_read = torch.full_like(blade_read, -1.0)
+        has_arm = arm_read > -0.5
+        has_blade = blade_read > -0.5
+        arm_col = torch.where(has_arm, arm_read, 0.0) if v11 else arm_read
+        blade_col = torch.where(has_blade, blade_read, 0.0) if v11 else blade_read
+        base = torch.cat([
+            base24,
             # SawEnv._weapon_obs
             torch.stack([prev[:, 2], prev[:, 3], arm_col, blade_col,
                          torch.full_like(x, cfg.half_len - 2.0), torch.full_like(x, cfg.half_wid - 2.0)], dim=1),
@@ -428,6 +493,8 @@ class SawPilot:
 
         if not first:
             self.gate.advance(CTRL_DT, base, self.blade_sent, self.thr_sent, self.gated, has_arm=has_arm)
+        if self.drive_only_spoof:
+            self._pin_spoof_gate()
         hdg = torch.zeros(1, 6, device=DEVICE)               # the camera gives no opponent heading
         ready = self.gate.ready(base[:, 27], has_blade=has_blade)
         open_, gap = self.gate.open_with_gap(base, self.card, None, rule=self.gate_rule, has_blade=has_blade)
@@ -468,6 +535,33 @@ class SawPilot:
         action, self.state = self.agent.act_deterministic(obs, self.state, done)
         self.fresh = False
 
+        # Tread mixing (identical in SawEnv and DriveEnv)
+        thr_raw, turn_raw = float(action[0, 0]), float(action[0, 1])
+        over = max(1.0, abs(thr_raw) + self.tread_k * abs(turn_raw))
+        thr_m, turn_m = thr_raw / over, turn_raw / over
+        left = thr_m - self.tread_k * turn_m
+        right = thr_m + self.tread_k * turn_m
+
+        if self.drive_only:
+            self.thr_sent = action[:, 0].clone()
+            self.prev_action = action
+            self.steps += PHYS_PER_CTRL
+            return Command(left=left, right=right, blade=-1.0, arm_motor=0.0, arm=-1.0,
+                           throttle=thr_raw, turn=turn_raw, arm_request=-1.0,
+                           gate_open=bool(self.gate_open[0]), fired=False,
+                           swings_left=int(self.cfg.swings), time_left=self.time_left)
+
+        if self.drive_only_spoof:
+            self._pin_spoof_gate()
+            self.blade_sent = torch.ones_like(self.blade_sent)
+            self.thr_sent = action[:, 0].clone()
+            self.prev_action = action
+            self.steps += PHYS_PER_CTRL
+            return Command(left=left, right=right, blade=-1.0, arm_motor=0.0, arm=-1.0,
+                           throttle=thr_raw, turn=turn_raw, arm_request=float(action[0, 2]),
+                           gate_open=bool(self.gate_open[0]), fired=False,
+                           swings_left=int(self.gate.swings_left()[0]), time_left=self.time_left)
+
         # SawEnv.step: the policy asks, the gate decides what is sent
         request = action[:, 2] > ARM_SWITCH
         arm_out, fire, _ = self.gate.command(request, self.gate_open, action[:, 2], self.gated)
@@ -479,21 +573,17 @@ class SawPilot:
         # its hold and "back" for as long as the arm is parked; sent to a motor that would hold it
         # against the target and then against its back stop, slipping the clutch the whole time.
         cfg = self.cfg
-        phase, t = int(self.gate.phase[0]), float(self.gate.t_phase[0])
+        phase, t_p = int(self.gate.phase[0]), float(self.gate.t_phase[0])
         drive_s = cfg.fire_s if cfg.arm_drive_s is None else cfg.arm_drive_s
         return_s = cfg.retract_s if cfg.arm_return_s is None else cfg.arm_return_s
         arm_motor = 0.0
-        if phase == G_FIRING and t < drive_s:
+        if phase == G_FIRING and t_p < drive_s:
             arm_motor = 1.0
-        elif phase == G_RETRACT and t < return_s:
+        elif phase == G_RETRACT and t_p < return_s:
             arm_motor = -1.0
 
-        # SawEnv._physics_step: throttle and turn beyond a tread's top speed are scaled back together
-        thr, turn = float(action[0, 0]), float(action[0, 1])
-        over = max(1.0, abs(thr) + self.tread_k * abs(turn))
-        thr, turn = thr / over, turn / over
-        return Command(left=thr - self.tread_k * turn, right=thr + self.tread_k * turn,
+        return Command(left=left, right=right,
                        blade=float(action[0, 3]), arm_motor=arm_motor, arm=float(arm_out[0]),
-                       throttle=float(action[0, 0]), turn=float(action[0, 1]), arm_request=float(action[0, 2]),
+                       throttle=thr_raw, turn=turn_raw, arm_request=float(action[0, 2]),
                        gate_open=bool(self.gate_open[0]), fired=bool(fire[0]),
                        swings_left=int(self.gate.swings_left()[0]), time_left=self.time_left)

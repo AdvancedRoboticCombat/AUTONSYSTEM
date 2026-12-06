@@ -19,17 +19,23 @@ dist/
 logs/
 *.log
 
-# Captured media and calibration sessions (large; keep them outside git)
+# Captured media, backups, and GPU-specific TensorRT engines (keep outside git)
 nemesis_dashboard/saved_camera_recordings/
 nemesis_dashboard/camera_calibration_images/
 nemesis_dashboard/camera_calibration_videos/
+nemesis_dashboard/backups/
+nemesis_dashboard/YOLO_models/archive/
+*.engine
+*.engine.meta.json
 nemesis_control/src/ppm_test.wav
 telemetry/ros_node/data.json
 
-# auton_training output
+# auton_training output & large multi-GB checkpoint sweeps
 auton_training/web/plays/
 auton_training/eval/poc180/
 auton_training/ppo_models/**/SAW_latest.pt
+auton_training/ppo_models/saw_v11_run1/
+auton_training/ppo_models/jackpot_*/
 
 # OS / editors
 .DS_Store

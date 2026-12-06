@@ -25,7 +25,7 @@ AUTO_RECORD=1
 BACKEND_ARGS=()
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --skip-setup) SETUP_WINDOW=0 ;;
+        --skip-setup|--no-setup|--noset-up) SETUP_WINDOW=0 ;;
         --no-record) AUTO_RECORD=0 ;;
         --fight-video)
             SETUP_WINDOW=0

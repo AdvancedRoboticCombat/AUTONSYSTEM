@@ -194,6 +194,39 @@ class Agent(nn.Module):
         self.val_ema_sq.zero_()
         self.val_debias.zero_()
 
+    @torch.no_grad()
+    def reset_critic_head(self):
+        """Re-initialize the critic output layer (used on pretrain -> combat stage shifts)."""
+        if self.decoupled:
+            layer_init(self.critic_head, std=1.0)
+        elif self.priv_dim > 0:
+            layer_init(self.critic_priv[-1], std=0.01)
+        else:
+            layer_init(self.critic, std=1.0)
+
+    def actor_parameters(self):
+        """Parameters belonging to the actor (plus training-only actor_aux) when decoupled."""
+        if not self.decoupled:
+            return list(self.parameters())
+        mods = [self.actor_net, self.actor_rnn, self.actor_mean]
+        if self.bernoulli_arm:
+            mods.append(self.actor_arm)
+        if self.aux_dim > 0:
+            mods.append(self.actor_aux)
+        params = [self.actor_logstd]
+        for m in mods:
+            params.extend(m.parameters())
+        return params
+
+    def critic_parameters(self):
+        """Parameters belonging strictly to the decoupled critic."""
+        if not self.decoupled:
+            return []
+        params = []
+        for m in (self.critic_net, self.critic_rnn, self.critic_head):
+            params.extend(m.parameters())
+        return params
+
     # ── Recurrent states ──────────────────────────────────────────────────
 
     def _zero_rnn_state(self, n, device):
@@ -212,11 +245,14 @@ class Agent(nn.Module):
 
     def _run_rnn(self, rnn, x, state, done, dirty_cpu=None):
         """Run an MLP feature sequence ``x`` ((T*B, H)) through ``rnn`` with
-        per-step episode resets ``done`` ((T*B,)). Casts hidden state to match
-        ``x.dtype`` (required for cuDNN PackedSequence under BF16 autocast) and
-        returns the final state in FP32."""
+        per-step episode resets ``done`` ((T*B,)). Casts both ``x`` (which
+        LayerNorm promotes back to FP32 under autocast) and hidden state to the
+        active autocast dtype so cuDNN PackedSequence and scatter stay dtype-matched,
+        and returns the final state in FP32."""
         batch_size = state[0].shape[1]
         x = x.reshape((-1, batch_size, self.hidden))
+        if x.is_cuda and torch.is_autocast_enabled("cuda"):
+            x = x.to(torch.get_autocast_dtype("cuda"))
         done = done.reshape((-1, batch_size))
         state = tuple(s.to(x.dtype) for s in state)
         if self.fast_seq and x.shape[0] > 1:
@@ -277,9 +313,9 @@ class Agent(nn.Module):
                     o, ns = self._seq_segments(rnn, x[:, j], sub, ends[:, j])
                 else:
                     o, ns = _rnn_call(rnn, x[:, j], sub)
-                out[:, j] = o
+                out[:, j] = o.to(out.dtype)
                 for k in range(len(s_n)):
-                    s_n[k][:, j] = ns[k]
+                    s_n[k][:, j] = ns[k].to(s_n[k].dtype)
         return out, s_n
 
     def _seq_segments(self, rnn, x, state, ends):
@@ -384,7 +420,8 @@ class Agent(nn.Module):
             a_cont = u
 
         if self.bernoulli_arm:
-            arm_logit = self.actor_arm(h).squeeze(-1)
+            # Soft-clamp logits to [-6, 6] so the arm head stays trainable instead of saturating to +-20
+            arm_logit = 6.0 * torch.tanh(self.actor_arm(h).squeeze(-1) / 6.0)
             arm_dist = Bernoulli(logits=arm_logit)
             b = arm_dist.sample() if raw_action is None else raw_action[:, 2].float()
             lp_arm = arm_dist.log_prob(b)
@@ -398,38 +435,47 @@ class Agent(nn.Module):
             raw_out = u
             lp_all = lp_cont
             ent_all = ent_cont
+            ent_arm = None
 
         if dim_mask is not None:
             m = dim_mask.float()
             lp_all = lp_all * m
             ent_all = ent_all * m
-        return env_action, raw_out, lp_all.sum(1), ent_all.sum(1)
+            if ent_arm is not None:
+                ent_arm = ent_arm * m[:, 2]
+        return env_action, raw_out, lp_all.sum(1), ent_all.sum(1), ent_arm
 
     def get_action_and_value(self, obs, actor_state, done, *,
                              raw_action=None, priv=None, critic_state=None,
-                             dim_mask=None, dirty_cpu=None, need_aux=False):
+                             dim_mask=None, dirty_cpu=None, need_aux=False,
+                             need_critic=True):
         """Training forward pass.
 
         Returns ``(env_action, raw_action, logprob, entropy, v_norm,
-        actor_state, critic_state, aux_pred)``.
+        actor_state, critic_state, aux_pred, arm_entropy)``.
         ``env_action`` goes to ``env.step()``; ``raw_action`` goes into the
         rollout buffer so PPO re-scores exact pre-tanh / Bernoulli draws.
         ``v_norm`` is in normalized value space (call ``denormalize_value`` for GAE).
         """
         a_hidden, actor_state = self.actor_features(obs, actor_state, done, dirty_cpu=dirty_cpu)
-        env_action, raw_out, logprob, entropy = self._dist_and_sample(a_hidden, raw_action=raw_action, dim_mask=dim_mask)
+        env_action, raw_out, logprob, entropy, arm_ent = self._dist_and_sample(
+            a_hidden, raw_action=raw_action, dim_mask=dim_mask)
         aux_pred = self.actor_aux(a_hidden).float() if (need_aux and self.decoupled and self.aux_dim > 0) else None
-        v_norm, critic_state = self.critic_value(obs, critic_state, done, priv=priv,
-                                                 actor_hidden=a_hidden, dirty_cpu=dirty_cpu)
-        return env_action, raw_out, logprob, entropy, v_norm, actor_state, critic_state, aux_pred
+        if need_critic:
+            v_norm, critic_state = self.critic_value(obs, critic_state, done, priv=priv,
+                                                     actor_hidden=a_hidden, dirty_cpu=dirty_cpu)
+        else:
+            v_norm = None
+        return env_action, raw_out, logprob, entropy, v_norm, actor_state, critic_state, aux_pred, arm_ent
 
     @torch.no_grad()
     def act_deterministic(self, obs, actor_state, done):
         """Deterministic actor output in [-1, 1] for evaluation, viewer,
         self-play and deployment. Critic and auxiliary heads are never touched.
 
-        A row whose observation holds a NaN or infinity gets an all-zero
-        command and keeps its previous recurrent state intact.
+        A row whose observation holds a NaN or infinity gets a safe stop command
+        (treads 0, arm parked -1, blade stopped -1 for saw rules) and keeps its
+        previous recurrent state intact.
         """
         obs = obs[..., :self.obs_dim]
         ok = torch.isfinite(obs).all(dim=1)
@@ -446,13 +492,17 @@ class Agent(nn.Module):
             action = a_cont
         keep = ok.view(1, -1, 1)
         new_state = tuple(torch.where(keep, ns, os) for ns, os in zip(new_state, actor_state))
-        return torch.where(ok.unsqueeze(1), action, torch.zeros_like(action)), new_state
+        safe = torch.zeros_like(action)
+        if self.act_dim == SAW_ACT_DIM:
+            safe[:, 2] = -1.0   # arm parked
+            safe[:, 3] = -1.0   # blade STOPPED (0.0 would spin the blade at 50%!)
+        return torch.where(ok.unsqueeze(1), action, safe), new_state
 
 
 # ─── Checkpoints ──────────────────────────────────────────────────────────
 
-def save_checkpoint(path, agent, optimizer=None, **meta):
-    """Weights plus metadata and optimizer state, written atomically."""
+def save_checkpoint(path, agent, optimizer=None, critic_optimizer=None, **meta):
+    """Weights plus metadata and optimizer state(s), written atomically."""
     ckpt = {
         "model": agent.state_dict(),
         "meta": {
@@ -471,6 +521,8 @@ def save_checkpoint(path, agent, optimizer=None, **meta):
     }
     if optimizer is not None:
         ckpt["optimizer"] = optimizer.state_dict()
+    if critic_optimizer is not None:
+        ckpt["critic_optimizer"] = critic_optimizer.state_dict()
     path = str(path)
     tmp = path + ".tmp"
     torch.save(ckpt, tmp)
@@ -534,7 +586,7 @@ def _agent_kwargs(meta):
     )
 
 
-def load_checkpoint(path, agent, device, optimizer=None):
+def load_checkpoint(path, agent, device, optimizer=None, critic_optimizer=None):
     """Load weights into ``agent`` and return the checkpoint's meta dict."""
     state, meta, ckpt = _read(path, device)
     have = (meta["obs_dim"], meta["act_dim"], meta["priv_dim"], meta["hidden"],
@@ -548,9 +600,22 @@ def load_checkpoint(path, agent, device, optimizer=None):
             f"{path} architecture {have} does not match this agent {want}. "
             "Pass matching flags or train a fresh run."
         )
-    meta["optimizer"] = optimizer is not None and isinstance(ckpt, dict) and "optimizer" in ckpt
-    if meta["optimizer"]:
-        optimizer.load_state_dict(ckpt["optimizer"])
+    has_opt = optimizer is not None and isinstance(ckpt, dict) and "optimizer" in ckpt
+    if has_opt:
+        try:
+            optimizer.load_state_dict(ckpt["optimizer"])
+        except ValueError:
+            # Resuming an older single-optimizer checkpoint into decoupled actor/critic optimizers
+            has_opt = False
+    if has_opt and critic_optimizer is not None:
+        if isinstance(ckpt, dict) and "critic_optimizer" in ckpt:
+            try:
+                critic_optimizer.load_state_dict(ckpt["critic_optimizer"])
+            except ValueError:
+                has_opt = False
+        else:
+            has_opt = False
+    meta["optimizer"] = has_opt
     agent.load_state_dict(state)
     return meta
 

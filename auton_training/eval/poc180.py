@@ -40,13 +40,14 @@ if "--gpu" not in sys.argv:
 import torch
 
 from agent import load_agent, gate_from_meta
-from config import DEVICE, CTRL_DT
+from config import DEVICE, CTRL_DT, SAW_OBS_DIM
 from environment import make_env
-from saw_env import T_BLOW, T_FOUL, T_MISS, T_SOLID, T_TAKEN, T_HURT, T_DEALT, T_FIRE, W_HORIZ
-from saw_field import Scenario, PROFILE_TRAVES
+from saw_env import T_BLOW, T_FOUL, T_MISS, T_SOLID, T_TAKEN, T_HURT, T_DEALT, T_FIRE, W_HORIZ, W_VERT
+from saw_field import Scenario, PROFILE_TRAVES, PROFILE_JACKPOT
 from train_ppo import attack_in
 
 PANELS = {
+    "J": dict(seed=4000, scenario=dict(jackpot_share=1.0, p=0.75)),
     "T": dict(seed=1000, scenario=dict(traves_share=1.0, p=0.68, weapon_shares=(0.0, 0.0, 1.0))),
     "F": dict(seed=2000, scenario=dict(traves_share=0.0, p_range=(0.5, 0.8))),
     "L": dict(seed=3000, scenario=dict(traves_share=0.0, p=0.68, legacy_field=True)),
@@ -57,17 +58,22 @@ CLEAN_HITS = 3          # a first strike is "clean" when we had taken fewer hits
 
 @torch.no_grad()
 def run_panel(agent, meta, panel, n=512, swings=10, reach=0.5, gate="ckpt", heading="none", seconds=180.0,
-              gate_rule=None):
+              gate_rule=None, jp_rl=None):
     """One panel's fights, played to the bell with the policy's mean action."""
     torch.manual_seed(PANELS[panel]["seed"])
     kw = {**COMMON, **PANELS[panel]["scenario"]}
     kw.update(swings=swings, reach_ft=reach, heading_mode=heading, fight_s=seconds)
     sc = Scenario(**kw)
     arm_gate = {"on": True, "off": False, "ckpt": gate_from_meta(meta)}[gate]
-    env = make_env("saw", n, "combat", p=0.68, auto_reset=False, scenario=sc, arm_gate=arm_gate)
+    legacy_obs = int(meta.get("obs_dim", SAW_OBS_DIM)) < SAW_OBS_DIM
+    env = make_env("saw", n, "combat", p=0.68, auto_reset=False, scenario=sc, arm_gate=arm_gate,
+                   legacy_obs=legacy_obs)
     env.gate_rule = gate_rule or meta.get("gate_rule") or "heading"
     if meta.get("gate_persist"):
         env.gate_persist = int(meta["gate_persist"])
+    if jp_rl and panel == "J":
+        from jackpot_rl import JackPotOpponent
+        env.rl_opponent = JackPotOpponent(n, jp_rl, share=1.0)
     obs = env.reset()
     state = agent.initial_state(n, DEVICE)
     fresh = torch.ones(n, device=DEVICE)
@@ -96,7 +102,13 @@ def run_panel(agent, meta, panel, n=512, swings=10, reach=0.5, gate="ckpt", head
         "gate_rule": env.gate_rule if arm_gate else None,
         "n_fights": n,
         "n_traves": int((env.field.profile == PROFILE_TRAVES).sum()),
+        "n_jackpot": int((env.field.profile == PROFILE_JACKPOT).sum()),
         "n_horiz": int((env.saw_e.kind == W_HORIZ).sum()),
+        "n_vert": int((env.saw_e.kind == W_VERT).sum()),
+        "win_share": mean(env.won),
+        "zero_hit_share": mean(t[:, T_TAKEN] < 0.5),
+        "zero_hit_win": mean(env.won & (t[:, T_TAKEN] < 0.5)),
+        "zero_hit_poc": mean((solid >= 1) & (t[:, T_TAKEN] < 0.5)),
         "poc_share": mean(solid >= 1),                      # the headline: a solid legal strike in the fight
         "clean_share": mean(struck & (taken_at_first < CLEAN_HITS)),
         "solid_per_fight": mean(solid),
@@ -112,9 +124,10 @@ def run_panel(agent, meta, panel, n=512, swings=10, reach=0.5, gate="ckpt", head
     }
 
 
-COLUMNS = (("panel", "{}"), ("n_fights", "{}"), ("poc_share", "{:.3f}"), ("clean_share", "{:.3f}"),
-           ("solid_per_fight", "{:.2f}"), ("ge2_share", "{:.3f}"), ("attack_in_share", "{:.3f}"),
-           ("swings_used", "{:.2f}"), ("land_legal", "{:.2f}"), ("land_side", "{:.2f}"), ("land_floor", "{:.2f}"),
+COLUMNS = (("panel", "{}"), ("n_fights", "{}"), ("win_share", "{:.3f}"), ("zero_hit_win", "{:.3f}"),
+           ("zero_hit_share", "{:.3f}"), ("poc_share", "{:.3f}"), ("zero_hit_poc", "{:.3f}"),
+           ("solid_per_fight", "{:.2f}"), ("swings_used", "{:.2f}"),
+           ("land_legal", "{:.2f}"), ("land_side", "{:.2f}"), ("land_floor", "{:.2f}"),
            ("hits_taken", "{:.2f}"), ("damage_taken", "{:.2f}"), ("first_strike_median_s", "{:.1f}"))
 
 
@@ -128,8 +141,9 @@ def table(report):
     return "\n".join([head] + ["  ".join(cell.rjust(w) for cell, w in zip(row, widths)) for row in rows])
 
 
-def poc180(checkpoint, swings=10, reach=0.5, gate="ckpt", heading="none", panels=("T", "F", "L"), lite=False,
-           n=None, seconds=180.0, out_dir=ROOT / "eval" / "poc180", write=True, gate_rule=None, quiet=False):
+def poc180(checkpoint, swings=10, reach=0.5, gate="ckpt", heading="none", panels=("J", "T", "F", "L"), lite=False,
+           n=None, seconds=180.0, out_dir=ROOT / "eval" / "poc180", write=True, gate_rule=None, quiet=False,
+           jp_rl=None):
     ckpt = Path(checkpoint)
     agent, meta = load_agent(str(ckpt), DEVICE)
     if meta["rules"] != "saw":
@@ -137,14 +151,14 @@ def poc180(checkpoint, swings=10, reach=0.5, gate="ckpt", heading="none", panels
     n = n or (128 if lite else 512)
     out, t0 = {}, time.time()
     for panel in panels:
-        out[panel] = run_panel(agent, meta, panel, n, swings, reach, gate, heading, seconds, gate_rule)
+        out[panel] = run_panel(agent, meta, panel, n, swings, reach, gate, heading, seconds, gate_rule, jp_rl=jp_rl)
         if not quiet:
             print(f"  panel {panel}: poc={out[panel]['poc_share']:.3f}  ({time.time() - t0:.0f} s)", flush=True)
     first = next(iter(out.values()))
     report = {
         "meta": {"checkpoint": str(ckpt), "update": meta.get("update", 0), "physics": meta.get("physics"),
                  "env_physics": make_env("saw", 1).physics_version, "arm_gate": first["arm_gate"],
-                 "gate_rule": first["gate_rule"], "seconds_taken": round(time.time() - t0, 1)},
+                 "gate_rule": first["gate_rule"], "jp_rl": jp_rl, "seconds_taken": round(time.time() - t0, 1)},
         "settings": dict(swings=swings, reach=reach, gate=gate, gate_rule=first["gate_rule"], heading=heading,
                          n=n, seconds=seconds, lite=lite),
         "panels": out,
@@ -152,6 +166,7 @@ def poc180(checkpoint, swings=10, reach=0.5, gate="ckpt", heading="none", panels
     if write:
         rule = f"-{first['gate_rule']}" if first["gate_rule"] not in (None, "heading") else ""
         tag = (f"{ckpt.parent.name}_{ckpt.stem}_u{meta.get('update', 0)}_g{gate}{rule}_s{swings}_r{reach:g}_{heading}"
+               + ("_jprl" if jp_rl else "")
                + ("_lite" if lite else ""))
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -175,9 +190,10 @@ if __name__ == "__main__":
     ap.add_argument("--lite", action="store_true", help="128 fights a panel")
     ap.add_argument("--n", type=int, help="fights a panel")
     ap.add_argument("--seconds", type=float, default=180.0)
+    ap.add_argument("--jp-rl", help="JackPot RL checkpoint or folder to drive Panel J fights")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
     rep = poc180(a.checkpoint, a.swings, a.reach, a.gate, a.heading, tuple(a.panels), a.lite, a.n, a.seconds,
-                 gate_rule=a.gate_rule)
+                 gate_rule=a.gate_rule, jp_rl=a.jp_rl)
     print(table(rep))
     print(f"[SAVE] {rep['written']}")

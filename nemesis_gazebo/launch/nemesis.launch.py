@@ -7,10 +7,11 @@
 # Data flow:
 #   dashboard backend     ──► /nemesis/centroid, /opponent/centroid, /nemesis/override
 #   telemetry receiver    ──► /nemesis/imu                (LoRa receiver on USB serial)
-#   saw_policy_node       ──► /control/channels           (while override is off)
-#                             reads the centroids and the IMU directly
+#   saw_policy_node       ──► /policy/channels            (reads centroids and IMU directly)
 #   radiomaster_reader    ──► /radiomaster/channels
-#   channel_mux           ──► /control/channels           (while override is on)
+#   channel_mux           ──► /control/channels           (sole arbiter: manual by default;
+#                                                          forwards /policy/channels only while
+#                                                          /nemesis/override is false and fresh)
 #   sim2real (PPM)        ◄── /control/channels ──► audio jack ──► Zorro trainer port
 #
 # Usage:
@@ -24,7 +25,8 @@
 #   params       settings file for the saw policy
 #                (default nemesis_policy_engine/config/saw_policy.yaml)
 #   weapon       true/false: send blade and arm commands           (default false: drive only)
-#   ppm          true/false: send /control/channels to the transmitter   (default true)
+#   real         true/false: arm live PPM output to the robot      (default false; pass -real)
+#   ppm          true/false: send /control/channels to the transmitter   (default true; requires real:=true)
 #   imu          true/false: run the IMU telemetry receiver        (default true)
 #   radio        true/false: read the Radiomaster for manual override    (default true)
 #   plotter      true/false: run the Kalman filter and its live plotter  (default false)
@@ -42,7 +44,7 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -68,7 +70,9 @@ def generate_launch_description():
                               description="Settings file for the saw policy."),
         DeclareLaunchArgument("weapon", default_value="false",
                               description="Send blade and arm commands (false: drive only)."),
-        DeclareLaunchArgument("ppm", default_value="true", description="Run the PPM (audio) output to the transmitter."),
+        DeclareLaunchArgument("real", default_value="false",
+                              description="Arm live PPM output to the robot (default false; required to send commands)."),
+        DeclareLaunchArgument("ppm", default_value="true", description="Run the PPM (audio) output to the transmitter (requires real:=true)."),
         DeclareLaunchArgument("imu", default_value="true", description="Run the IMU telemetry receiver."),
         DeclareLaunchArgument("radio", default_value="true", description="Read the Radiomaster for manual override."),
         DeclareLaunchArgument("plotter", default_value="false", description="Run the Kalman filter and its live plotter."),
@@ -91,7 +95,9 @@ def generate_launch_description():
         )
     )
 
-    # Forwards /radiomaster/channels to /control/channels while /nemesis/override is true.
+    # Sole publisher to /control/channels: defaults to manual override (forwarding
+    # /radiomaster/channels) and only forwards /policy/channels while /nemesis/override
+    # is false with a fresh heartbeat.
     channel_mux = Node(
         package="nemesis_control",
         executable="channel_mux",
@@ -108,14 +114,27 @@ def generate_launch_description():
     )
 
     # /control/channels -> PPM on the default audio output -> transmitter.
-    # Sends neutral whenever commands stop arriving.
+    # Sends neutral whenever commands stop arriving. Only runs when real:=true AND ppm:=true.
+    ppm_enabled = IfCondition(
+        PythonExpression([
+            "'", LaunchConfiguration("real"), "'.lower() == 'true' and '",
+            LaunchConfiguration("ppm"), "'.lower() == 'true'",
+        ])
+    )
+    ppm_disabled_notice = LogInfo(
+        msg="[SAFE MODE] real:=false — PPM output to transmitter is DISABLED "
+            "(pass -real or real:=true to send commands to the robot).",
+        condition=IfCondition(
+            PythonExpression(["'", LaunchConfiguration("real"), "'.lower() != 'true'"])
+        ),
+    )
     ppm = ExecuteProcess(
-        cmd=[PYTHON, "-u", "sim2real.py"],
+        cmd=[PYTHON, "-u", "sim2real.py", "-real"],
         cwd=os.path.join(ROOT, "nemesis_control", "src"),
         # The blade and arm channels go out only when the weapon is switched on
         additional_env={"NEMESIS_PPM_WEAPON": LaunchConfiguration("weapon")},
         output="screen",
-        condition=IfCondition(LaunchConfiguration("ppm")),
+        condition=ppm_enabled,
     )
 
     # Smoothed pose and velocity, for looking at in the plotter. The policy does not use it.
@@ -161,6 +180,7 @@ def generate_launch_description():
         channel_mux,
         radiomaster,
         radiomaster_exit_handler,
+        ppm_disabled_notice,
         ppm,
         imu,
         TimerAction(period=2.0, actions=[kalman, kalman_plotter]),

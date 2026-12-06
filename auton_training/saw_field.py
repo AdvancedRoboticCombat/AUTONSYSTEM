@@ -27,17 +27,20 @@ from dataclasses import dataclass
 
 import torch
 
-from config import DEVICE, DT, MPH2FT, A_LAT_MAX_FT
-from opponent_library import TURRET, PURSUER, FEINTER, W_SLOW, W_POOR_TURN, W_NO_WEAKNESS
+from config import DEVICE, DT, MPH2FT, A_LAT_MAX_FT, EN_WEAPON_SHARE, EN_BLADE_FT
+from opponent_library import (
+    TURRET, PURSUER, CHARGER, FEINTER, FLANKER, WEAVER, PINNER,
+    W_SLOW, W_POOR_TURN, W_NO_WEAKNESS, SHARP_TOP,
+)
 
 # Weapon ids, as in saw_env (which asserts they agree)
 W_NONE, W_VERT, W_DRUM, W_HORIZ = 0, 1, 2, 3
 
-PROFILE_FIELD, PROFILE_TRAVES, PROFILE_LEGACY = 0, 1, 2
+PROFILE_FIELD, PROFILE_TRAVES, PROFILE_LEGACY, PROFILE_JACKPOT = 0, 1, 2, 3
 NEVER = 10 ** 12               # a physics step no fight reaches (saw_env._NEVER)
 
-# Traves-like horizontals (the first robot we meet)
-TRAVES_SHARE     = 0.20               # of the armed combat fights that carry a horizontal
+# Traves-like horizontals
+TRAVES_SHARE     = 0.20               # share of horizontal-weapon combat fights that are Traves-like
 TRAVES_HUB       = (0.95, 1.10)       # hub, x their half length from the centre
 TRAVES_BAR_FT    = (1.4, 1.6)         # bar tip radius
 TRAVES_HALF_LEN  = (2.0, 3.0)
@@ -48,6 +51,28 @@ TRAVES_YAW_CAP   = (2.6, 6.0)         # rad/s: 150 to 300 deg/s on video for big
 TRAVES_MIX       = ((TURRET, 0.50), (PURSUER, 0.30), (FEINTER, 0.20))
 TRAVES_RECOIL    = (0.6, 0.8)
 TRAVES_POWER     = (1.1, 1.55)        # 55 to 75 kJ over our 49
+
+# JackPot-like 2WD vertical spinner: faster in the box, higher acceleration,
+# quicker mechanical turning, heavier-hitting dual vertical discs with wide
+# rigid front forks — and real 2WD vertical-spinner gyro precession on hard
+# cuts at full disc speed (the physical flank window that makes it beatable).
+JACKPOT_SHARE     = 0.0               # default off unless --jackpot-share or Panel J requests it
+JACKPOT_HALF_LEN  = (1.35, 1.75)      # ~2.7 to 3.5 ft front-to-back
+JACKPOT_HALF_WID  = (1.30, 1.65)      # ~2.6 to 3.3 ft side-to-side
+JACKPOT_MPH       = (13.0, 17.5)      # 19.1 to 25.7 ft/s in-box combat speed (faster than Nemesis's ~15.5 ft/s; Witch Doctor measured 12 mph)
+JACKPOT_YAW_CAP   = (5.0, 7.5)        # rad/s: brisk zero-spin pivot, heavily throttled at full disc speed by JACKPOT_GYRO
+JACKPOT_YAW_ACCEL = (2.2, 3.8)        # x yaw cap per second: brisk yaw acceleration
+JACKPOT_GRIP_MULT = (1.10, 1.35)      # faster longitudinal acceleration & cornering than old field
+JACKPOT_DRIVE_TAU = (0.02, 0.08)      # s: snappy throttle response
+JACKPOT_POWER     = (1.35, 2.00)      # heavy AR500 dual vertical discs: hits much harder than our saw
+JACKPOT_TAU_S     = (0.90, 1.80)      # vertical spinner spin-up
+JACKPOT_KEEP      = (0.45, 0.70)      # retains momentum well through impacts
+JACKPOT_GYRO      = (0.68, 0.88)      # heavy 250lb dual-disc gyro precession: lifts a wheel on hard turns, forcing point-and-shoot driving
+JACKPOT_NOSE_FT   = (0.45, 0.85)      # rigid forks + dual discs reaching ahead of front edge
+JACKPOT_WIDE      = (0.65, 0.90)      # front forks feed most of front width into the discs
+JACKPOT_SHARP     = 0.85              # sharp BattleBots driver: crisp point-and-shoot & respin discipline
+JACKPOT_MIX       = ((CHARGER, 0.38), (TURRET, 0.17), (FEINTER, 0.18),
+                     (PURSUER, 0.17), (PINNER, 0.10))
 
 # The rest of the field: absolute physique, drawn apart from ours
 EN_MPH_MIX       = ((0.30, (9.0, 13.0)), (0.55, (13.0, 20.0)), (0.15, (20.0, 24.0)))   # (share, mph range)
@@ -85,7 +110,8 @@ class Scenario:
     fight_s: float = None             # fight length (s), whatever auto_reset is
     swings: int = None                # the swing budget, exactly (no pro-rata)
     reach_ft: float = None            # hammer reach beyond our front edge
-    traves_share: float = None        # None: TRAVES_SHARE; 0: field only; 1: every armed horizontal-capable row
+    traves_share: float = None        # None: TRAVES_SHARE; 0: field only; 1: every horizontal-weapon row is Traves
+    jackpot_share: float = None       # None: JACKPOT_SHARE (0); share of armed fights against a JackPot-like vert
     p: float = None                   # every fight's p (beats p_range)
     p_range: tuple = None             # (lo, hi): p ~ U(lo, hi) per fight (beats the env's p_range)
     heading_mode: str = None          # "none", "axis" or "axis_nose"
@@ -104,7 +130,7 @@ class Scenario:
         if self.camera_period is not None and (int(self.camera_period) != self.camera_period
                                                or not 1 <= self.camera_period <= 8):
             raise ValueError(f"camera_period must be a whole number of physics steps in 1..8, not {self.camera_period!r}")
-        for name in ("traves_share", "weapon_fail_share"):
+        for name in ("traves_share", "jackpot_share", "weapon_fail_share"):
             v = getattr(self, name)
             if v is not None and not 0.0 <= v <= 1.0:
                 raise ValueError(f"{name} must lie in [0, 1], not {v!r}")
@@ -126,6 +152,7 @@ class SawField:
         z = lambda dtype=torch.float32: torch.zeros(n, dtype=dtype, device=DEVICE)
         self.p = z()
         self.profile = z(torch.long)
+        self.drawn_kind = torch.full((n,), -1, dtype=torch.long, device=DEVICE)
         self.dead_at = torch.full((n,), NEVER, dtype=torch.long, device=DEVICE)   # physics step their weapon dies
         self.top_mph = z()
         self.card_kind = z(torch.long)
@@ -137,21 +164,36 @@ class SawField:
         self._mph_hi = torch.tensor([r[1] for _, r in EN_MPH_MIX], device=DEVICE)
         self._traves_edges = torch.tensor([s for _, s in TRAVES_MIX], device=DEVICE).cumsum(0)
         self._traves_tactics = torch.tensor([t for t, _ in TRAVES_MIX], dtype=torch.long, device=DEVICE)
+        self._jackpot_edges = torch.tensor([s for _, s in JACKPOT_MIX], device=DEVICE).cumsum(0)
+        self._jackpot_tactics = torch.tensor([t for t, _ in JACKPOT_MIX], dtype=torch.long, device=DEVICE)
+        w_shares = torch.tensor(EN_WEAPON_SHARE if scenario.weapon_shares is None else scenario.weapon_shares,
+                                dtype=torch.float32, device=DEVICE)
+        self._weapon_edges = (w_shares / w_shares.sum()).cumsum(0)
 
     def before_opponents(self, idx, env):
-        """Before the opponents are dealt: the profile, p and, for Traves-like
-        rows, the tactic. Returns (p_k (k,) float, types_override (k,) long,
-        -1 where the drawn type stands). Draws: profile, p, tactic."""
+        """Before the opponents are dealt: weapon kind, profile (field / Traves /
+        JackPot), p, tactic override, and driver sharpness scale. Returns
+        ``(p_k, types_override, sharp_scale)``."""
         k, sc = idx.numel(), self.sc
         drills = env.stage == "pretrain"
-        r_prof = torch.rand(k, device=DEVICE)
+        # Draw weapon kind first so traves_share only applies to horizontal rows
+        # instead of silently overwriting --weapon-shares.
+        r_w = torch.rand(k, device=DEVICE)
+        carried = 1 + (r_w.unsqueeze(1) >= self._weapon_edges).sum(1).clamp(max=2)  # W_VERT .. W_HORIZ
+        r_jp = torch.rand(k, device=DEVICE)
+        r_tr = torch.rand(k, device=DEVICE)
         if drills or sc.legacy_field:
-            share = 0.0
+            jp_share, tr_share = 0.0, 0.0
         else:
-            share = TRAVES_SHARE if sc.traves_share is None else sc.traves_share
-        prof = torch.where(r_prof < share, PROFILE_TRAVES, PROFILE_FIELD)
+            jp_share = JACKPOT_SHARE if sc.jackpot_share is None else sc.jackpot_share
+            tr_share = TRAVES_SHARE if sc.traves_share is None else sc.traves_share
+        is_jp = r_jp < jp_share
+        is_tr = (~is_jp) & (carried == W_HORIZ) & (r_tr < tr_share)
+        prof = torch.where(is_jp, PROFILE_JACKPOT, torch.where(is_tr, PROFILE_TRAVES, PROFILE_FIELD))
         if sc.legacy_field:
             prof = torch.full_like(prof, PROFILE_LEGACY)
+        self.drawn_kind[idx] = torch.where(prof == PROFILE_JACKPOT, W_VERT,
+                                           torch.where(prof == PROFILE_TRAVES, W_HORIZ, carried))
 
         rng = sc.p_range if sc.p_range is not None else env.p_range
         if sc.p is not None:
@@ -162,10 +204,15 @@ class SawField:
             p_k = torch.full((k,), float(env.p), device=DEVICE)
 
         r_tac = torch.rand(k, device=DEVICE)
-        tactic = self._traves_tactics[(r_tac.unsqueeze(1) >= self._traves_edges).sum(1).clamp(max=len(TRAVES_MIX) - 1)]
-        override = torch.where(prof == PROFILE_TRAVES, tactic, -1)
+        tr_tac = self._traves_tactics[(r_tac.unsqueeze(1) >= self._traves_edges).sum(1).clamp(max=len(TRAVES_MIX) - 1)]
+        jp_tac = self._jackpot_tactics[(r_tac.unsqueeze(1) >= self._jackpot_edges).sum(1).clamp(max=len(JACKPOT_MIX) - 1)]
+        override = torch.where(prof == PROFILE_JACKPOT, jp_tac,
+                               torch.where(prof == PROFILE_TRAVES, tr_tac, -1))
+        t_jp = (p_k / 0.75).clamp(0.0, 1.0)
+        sharp_jp = 0.65 + (JACKPOT_SHARP - 0.65) * t_jp
+        sharp_scale = torch.where(prof == PROFILE_JACKPOT, sharp_jp, SHARP_TOP)
         self.profile[idx], self.p[idx] = prof, p_k
-        return p_k, override
+        return p_k, override, sharp_scale
 
     def _v7_rows(self, env, armed):
         """Rows that keep the saw-v7 physique: the legacy field, the drills and unarmed targets."""
@@ -176,17 +223,24 @@ class SawField:
     def enemy_physique(self, idx, env, grip):
         """The enemy robot's limits, in place of the classic expression (which
         v7 rows keep exactly). Field rows: absolute top speed from EN_MPH_MIX,
-        turn rate from EN_YAW_CAP, neither tied to ours or to p. Draws for all
-        rows: speed part, speed, Traves speed, yaw cap, Traves yaw cap, yaw
-        acceleration, then the grip and lateral-limit draws of the classic code."""
+        turn rate from EN_YAW_CAP. JackPot rows: faster, higher grip/accel,
+        quicker turning and snappier drive response."""
         k, opp = idx.numel(), env.opponents
         v7 = self._v7_rows(env, opp.armed[idx])
         trav = self.profile[idx] == PROFILE_TRAVES
+        jp = (self.profile[idx] == PROFILE_JACKPOT) & ~v7
+        # Scale JackPot's physical intensity smoothly from 0.70x at p=0 up to
+        # 1.00x by p=0.75 (Nemesis is 17-22 mph; heavy gyro leaves real flank windows).
+        jp_scale = 0.70 + 0.30 * (self.p[idx] / 0.75).clamp(0.0, 1.0)
         mph = _mixture(k, self._mph_shares, self._mph_lo, self._mph_hi)
         mph = torch.where(trav, _U(k, *TRAVES_MPH), mph)
+        mph = torch.where(jp, _U(k, *JACKPOT_MPH) * jp_scale, mph)
         cap = _U(k, *EN_YAW_CAP)
         cap = torch.where(trav, _U(k, *TRAVES_YAW_CAP), cap)
+        cap = torch.where(jp, _U(k, *JACKPOT_YAW_CAP) * jp_scale, cap)
         alpha = cap * _U(k, *EN_YAW_ACCEL)
+        alpha = torch.where(jp, cap * _U(k, *JACKPOT_YAW_ACCEL), alpha)
+        e_grip = torch.where(jp, grip * (1.0 + (_U(k, *JACKPOT_GRIP_MULT) - 1.0) * jp_scale), grip * _U(k, 0.85, 1.15))
         v_l = env.our.v_max[idx] * opp.speed_ratio[idx]
         y_l = env.our.yaw_cap[idx] * opp.agility_ratio[idx]
         a_l = env.our.dalpha[idx] / DT * opp.agility_ratio[idx]
@@ -194,8 +248,12 @@ class SawField:
                             v_max=torch.where(v7, v_l, mph * MPH2FT),
                             yaw_cap=torch.where(v7, y_l, cap),
                             alpha=torch.where(v7, a_l, alpha),
-                            grip=grip * _U(k, 0.85, 1.15), ranges=env.ranges)
-        env.enemy.a_lat_cap[idx] = A_LAT_MAX_FT * _U(k, 0.8, 1.1)
+                            grip=e_grip, ranges=env.ranges)
+        tau_jp = _U(k, *JACKPOT_DRIVE_TAU)
+        env.enemy.ctrl_alpha[idx] = torch.where(jp, tau_jp / (tau_jp + DT), env.enemy.ctrl_alpha[idx])
+        # Painted steel BattleBox floor limits lateral cornering for everyone,
+        # so high-speed charges carry authentic momentum and overshoot late jukes.
+        env.enemy.a_lat_cap[idx] = A_LAT_MAX_FT * torch.where(jp, _U(k, 0.75, 1.05), _U(k, 0.8, 1.1))
         self.top_mph[idx] = env.enemy.v_max[idx] / MPH2FT
         # A slow or poorly turning robot is a physique, and the physique no
         # longer comes from the driver: those two weaknesses would do nothing
@@ -204,34 +262,39 @@ class SawField:
 
     def bodies(self, idx, e_len, e_wid, armed):
         """In place, after the v7 body draw. Field rows get a width from
-        EN_HALF_WID; armed Traves rows a Traves body. Legacy, drill and
-        unarmed rows keep the v7 body. Draws for all rows: field width,
-        Traves length, Traves width."""
+        EN_HALF_WID; armed Traves/JackPot rows get their profile dimensions."""
         k = idx.numel()
         wid_f = _U(k, *EN_HALF_WID)
         len_t = _U(k, *TRAVES_HALF_LEN)
         wid_t = _U(k, *TRAVES_HALF_WID)
+        len_j = _U(k, *JACKPOT_HALF_LEN)
+        wid_j = _U(k, *JACKPOT_HALF_WID)
         prof = self.profile[idx]
         field = (prof == PROFILE_FIELD) & armed
         trav = (prof == PROFILE_TRAVES) & armed
-        e_len[idx] = torch.where(trav, len_t, e_len[idx])
-        e_wid[idx] = torch.where(trav, wid_t, torch.where(field, wid_f, e_wid[idx]))
+        jp = (prof == PROFILE_JACKPOT) & armed
+        e_len[idx] = torch.where(jp, len_j, torch.where(trav, len_t, e_len[idx]))
+        e_wid[idx] = torch.where(jp, wid_j, torch.where(trav, wid_t, torch.where(field, wid_f, e_wid[idx])))
 
     def force_kind(self, idx, carried):
-        """Traves rows carry a horizontal. No draws."""
-        return torch.where(self.profile[idx] == PROFILE_TRAVES, W_HORIZ, carried)
+        """Use the weapon kind drawn in before_opponents (respects both
+        weapon_shares and Traves/JackPot profiles); falls back cleanly for
+        subclasses like DriveField that do not populate drawn_kind."""
+        dk = self.drawn_kind[idx]
+        return torch.where(dk >= 0, dk, torch.where(self.profile[idx] == PROFILE_TRAVES, W_HORIZ, carried))
 
     def weapon(self, idx, saw_e, e_len, e_wid, horizon):
-        """After Weapon.reset: horizontal and Traves geometry, weapon failure
-        and the card. ``horizon`` is (k,) physics steps of these fights.
-        Draws for all rows: horizontal hub, bar, tau; Traves hub, bar, tau,
-        recoil, power; failure, at the start, when; card factors for length,
-        width, fore, rad, wide."""
+        """After Weapon.reset: horizontal, Traves and JackPot geometry, weapon
+        failure and the card."""
         k, sc = idx.numel(), self.sc
         leg = sc.legacy_field
         hub_h, bar_h, tau_h = _U(k, *HORIZ_HUB), _U(k, *HORIZ_BAR_FT), _U(k, *HORIZ_TAU_S)
         hub_t, bar_t, tau_t = _U(k, *TRAVES_HUB), _U(k, *TRAVES_BAR_FT), _U(k, *TRAVES_TAU_S)
         rec_t, pow_t = _U(k, *TRAVES_RECOIL), _U(k, *TRAVES_POWER)
+        nose_j, wide_j = _U(k, *JACKPOT_NOSE_FT), _U(k, *JACKPOT_WIDE)
+        jp_pow_scale = 0.65 + 0.35 * (self.p[idx] / 0.75).clamp(0.0, 1.0)
+        pow_j, tau_j = _U(k, *JACKPOT_POWER) * jp_pow_scale, _U(k, *JACKPOT_TAU_S)
+        keep_j, gyro_j = _U(k, *JACKPOT_KEEP), _U(k, *JACKPOT_GYRO)
         if sc.weapon_fail_share is not None:
             share = sc.weapon_fail_share
         else:
@@ -241,19 +304,26 @@ class SawField:
         when = torch.rand(k, device=DEVICE)
         f_len, f_wid, f_fore, f_rad, f_wide = (_U(k, *CARD_ERR) for _ in range(5))
 
-        # A Traves profile on a row that does not carry a horizontal (a pinned
-        # weapon, an unarmed target) is an ordinary field row
+        # A Traves/JackPot profile on a row whose weapon was overridden to
+        # something else (or unarmed) falls back to an ordinary field row
         horiz = saw_e.kind[idx] == W_HORIZ
+        vert = saw_e.kind[idx] == W_VERT
         trav = (self.profile[idx] == PROFILE_TRAVES) & horiz
-        self.profile[idx] = torch.where((self.profile[idx] == PROFILE_TRAVES) & ~trav, PROFILE_FIELD, self.profile[idx])
+        jp = (self.profile[idx] == PROFILE_JACKPOT) & vert
+        bad_prof = ((self.profile[idx] == PROFILE_TRAVES) & ~trav) | ((self.profile[idx] == PROFILE_JACKPOT) & ~jp)
+        self.profile[idx] = torch.where(bad_prof, PROFILE_FIELD, self.profile[idx])
         if not leg:
             half = e_len[idx]
             fore = torch.where(trav, half * hub_t, torch.where(horiz, half * hub_h, saw_e.fore[idx]))
+            fore = torch.where(jp, half + nose_j - EN_BLADE_FT, fore)
             rad  = torch.where(trav, bar_t, torch.where(horiz, bar_h, saw_e.rad[idx]))
-            tau  = torch.where(trav, tau_t, torch.where(horiz, tau_h, saw_e.tau[idx]))
+            wide = torch.where(jp, e_wid[idx] * wide_j, saw_e.wide[idx])
+            tau  = torch.where(jp, tau_j, torch.where(trav, tau_t, torch.where(horiz, tau_h, saw_e.tau[idx])))
             saw_e.recoil[idx] = torch.where(trav, rec_t, saw_e.recoil[idx])
-            saw_e.power[idx] = torch.where(trav, pow_t, saw_e.power[idx])
-            saw_e.fore[idx], saw_e.rad[idx], saw_e.tau[idx] = fore, rad, tau
+            saw_e.power[idx] = torch.where(jp, pow_j, torch.where(trav, pow_t, saw_e.power[idx]))
+            saw_e.keep[idx] = torch.where(jp, keep_j, saw_e.keep[idx])
+            saw_e.gyro[idx] = torch.where(jp, gyro_j, saw_e.gyro[idx])
+            saw_e.fore[idx], saw_e.rad[idx], saw_e.wide[idx], saw_e.tau[idx] = fore, rad, wide, tau
 
         armed = saw_e.spinner[idx]
         self.dead_at[idx] = torch.where(armed & fail, torch.where(at_start, 0, (when * horizon).long()), NEVER)

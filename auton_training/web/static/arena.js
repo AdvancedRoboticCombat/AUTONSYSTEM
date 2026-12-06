@@ -291,7 +291,14 @@
     return out;
   };
   const usWheels = o => wheelsOf(o.half_len, o.half_wid, [-0.56 * o.half_len, 0.52 * o.half_len]);
-  const themWheels = e => wheelsOf(e.half_len, e.half_wid, [-0.56 * e.half_len, 0.38 * e.half_len]);
+  const themWheels = e => {
+    if (e.jackpot) {
+      // JackPot is a 2WD vertical spinner: two large rear-mid drive wheels
+      const l = clamp(e.half_len * 0.62, 0.72, 1.05), w = clamp(e.half_wid * 0.24, 0.28, 0.40);
+      return [-1, 1].map(side => ({ x: -0.28 * e.half_len, y: side * (e.half_wid - w / 2 - 0.02), l, w, side }));
+    }
+    return wheelsOf(e.half_len, e.half_wid, [-0.56 * e.half_len, 0.38 * e.half_len]);
+  };
 
   function steel(g, x0, y0, x1, y1, stops) {
     const gr = g.createLinearGradient(x0, y0, x1, y1);
@@ -329,8 +336,10 @@
   }
 
   // Ours: Nemesis. Matte black armour, red flame livery, gold sunburst on the lids, the arm slot running aft.
-  const FORK_FT = 1.3;               // how far the decorative forks stand out of our front bar
+  // CAD body is wide and compact (~1.78 ft front-to-back x 3.63 ft wide); forks are NOT on the hammer end.
+  const FORK_FT = 0.26;              // compact leading wedgelets so the hammer strike circle ahead of the nose reads cleanly
   const NEM = { red: "#e3202b", redDeep: "#8f0f17", redHi: "#ff5a5f", gold: "#d9b25a", goldHi: "#f6e2a6", goldDeep: "#8a6a25" };
+  const JP  = { gold: "#f0c243", goldHi: "#fff0a8", goldDeep: "#9a6c12", red: "#d92232", redDeep: "#7a1019", dark: "#17181c" };
   function flames(g, x0, x1, y, h, dir, seed) {        // a row of licking flames along x, tips pointing dir (+1/-1) in y
     const r = rng(seed), n = Math.max(3, Math.round((x1 - x0) / 0.3)), step = (x1 - x0) / n;
     g.beginPath(); g.moveTo(x0, y);
@@ -355,14 +364,12 @@
   }
   function paintUs(g, o, th) {
     const L = o.half_len, W = o.half_wid, wheels = usWheels(o);
-    // four forks out of the front bar, gold at the tips. Decoration only: nothing in the sim touches them.
-    for (const fy of [-0.86 * W, -0.3 * W, 0.3 * W, 0.86 * W]) {
-      const x0 = L - 0.25, x1 = L + FORK_FT - 0.04, hw = 0.075, tip = x1 - 0.42;
-      g.fillStyle = "rgba(0,0,0,.35)"; rr(g, x0 + 0.03, fy - hw + 0.04, x1 - x0 - 0.1, 2 * hw, 0.03); g.fill();
-      g.fillStyle = steel(g, 0, fy - hw, 0, fy + hw, ["#3a3d42", "#141518", "#08090a"]); rr(g, x0, fy - hw, tip - x0 + 0.02, 2 * hw, 0.03); g.fill();
-      g.fillStyle = steel(g, tip - 0.25, 0, x1, 0, ["#141518", NEM.goldDeep, NEM.gold, NEM.goldHi]);
-      poly(g, [[tip - 0.25, fy - hw], [x1 - 0.2, fy - hw * 1.5], [x1, fy], [x1 - 0.2, fy + hw * 1.5], [tip - 0.25, fy + hw]]); g.fill();
-      g.fillStyle = "#0c0d0f"; rr(g, x0 + 0.1, fy - hw * 1.6, 0.26, hw * 3.2, 0.03); g.fill();
+    // compact front bumper tabs (forks are not on the hammer end)
+    for (const fy of [-0.72 * W, 0.72 * W]) {
+      const x0 = L - 0.14, x1 = L + FORK_FT, hw = 0.10;
+      g.fillStyle = "rgba(0,0,0,.35)"; rr(g, x0 + 0.02, fy - hw + 0.03, x1 - x0, 2 * hw, 0.03); g.fill();
+      g.fillStyle = steel(g, x0, 0, x1, 0, ["#1b1d21", NEM.goldDeep, NEM.gold, NEM.goldHi]);
+      poly(g, [[x0, fy - hw], [x1 - 0.06, fy - hw * 0.75], [x1, fy], [x1 - 0.06, fy + hw * 0.75], [x0, fy + hw]]); g.fill();
     }
     g.fillStyle = steel(g, 0, -W, 0, W, ["#2a2c30", "#17181b", "#0c0d0f"]);
     rr(g, -L, -W, 2 * L, 2 * W, 0.2); g.fill();
@@ -421,9 +428,57 @@
     boltRow(g, px0 + 0.12, py - 0.1, px1 - 0.12, py - 0.1, 0.42);
   }
 
-  // Theirs: blackened diamond-plate armour, orange trim, the weapon mount at the nose.
+  // Theirs: JackPot Vegas livery (2WD, gold/crimson diamonds, long rigid front forks)
+  // or generic blackened diamond-plate armour with orange trim.
   function paintThem(g, e, th) {
     const L = e.half_len, W = e.half_wid, wheels = themWheels(e), ch = Math.min(0.42, W * 0.35);
+    if (e.jackpot) {
+      // Rigid front lifting forks projecting across JackPot's front width
+      const forkReach = Math.max(L + 0.72, e.fore + e.rad + 0.18);
+      const forkYs = [-Math.min(W * 0.88, (e.wide || W * 0.8) + 0.06), -Math.min(W * 0.42, (e.wide || W * 0.8) * 0.45),
+                       Math.min(W * 0.42, (e.wide || W * 0.8) * 0.45),  Math.min(W * 0.88, (e.wide || W * 0.8) + 0.06)];
+      for (const fy of forkYs) {
+        const x0 = L - 0.35, x1 = forkReach, hw = 0.085;
+        g.fillStyle = "rgba(0,0,0,.42)"; rr(g, x0 + 0.03, fy - hw + 0.05, x1 - x0, 2 * hw, 0.03); g.fill();
+        g.fillStyle = steel(g, x0, 0, x1, 0, ["#22242a", "#6e757e", JP.gold, JP.goldHi]);
+        poly(g, [[x0, fy - hw], [x1 - 0.28, fy - hw * 0.9], [x1, fy], [x1 - 0.28, fy + hw * 0.9], [x0, fy + hw]]); g.fill();
+        g.strokeStyle = "rgba(0,0,0,.5)"; g.lineWidth = 0.02; g.stroke();
+      }
+      // Compact chamfered obsidian/gold chassis
+      g.fillStyle = steel(g, 0, -W, 0, W, ["#262830", "#14151a", "#0b0c10"]);
+      poly(g, [[-L, -W + 0.22], [-L + 0.22, -W], [L - ch, -W], [L, -W + ch], [L, W - ch], [L - ch, W], [-L + 0.22, W], [-L, W - 0.22]]); g.fill();
+      g.strokeStyle = JP.gold; g.lineWidth = 0.06; g.stroke();
+      cutWells(g, wheels);
+      const ww = wheels[0].w, px0 = -L + 0.2, px1 = L - 0.32, py = W - ww - 0.08;
+      g.fillStyle = steel(g, px0, -py, px1, py, ["#2f323b", "#1a1c22", "#252730", "#13151a"]);
+      poly(g, [[px0, -py], [px1 - 0.2, -py], [px1, -py + 0.2], [px1, py - 0.2], [px1 - 0.2, py], [px0, py]]); g.fill();
+      g.strokeStyle = JP.gold; g.lineWidth = 0.045; g.stroke();
+      // Vegas crimson & gold diamond accents + twin self-righter bars
+      for (const sy of [-py * 0.52, py * 0.52]) {
+        const dx = (px0 + px1) * 0.45, drx = 0.34, dry = 0.22;
+        g.fillStyle = JP.red;
+        poly(g, [[dx - drx, sy], [dx, sy - dry], [dx + drx, sy], [dx, sy + dry]]); g.fill();
+        g.strokeStyle = JP.goldHi; g.lineWidth = 0.03; g.stroke();
+      }
+      // Rear bumper + slot-lever accents
+      g.fillStyle = steel(g, -L, 0, -L + 0.22, 0, [JP.redDeep, JP.red]); rr(g, -L, -W + 0.22, 0.2, 2 * W - 0.44, 0.05); g.fill();
+      // Weapon side-rails framing the dual vertical discs
+      for (const s of [-1, 1]) {
+        const ry = s * Math.min(W * 0.56, (e.wide || W * 0.7) * 0.68 + 0.14);
+        const x0 = L - 0.75, x1 = e.fore + e.rad * 0.55;
+        g.fillStyle = steel(g, 0, ry - 0.09, 0, ry + 0.09, [JP.goldHi, JP.gold, JP.goldDeep]);
+        rr(g, x0, ry - 0.09, x1 - x0, 0.18, 0.05); g.fill();
+        bolt(g, x0 + 0.16, ry); bolt(g, x1 - 0.12, ry);
+      }
+      // Name stencil
+      g.save(); g.translate(px0 + 0.24, 0); g.scale(0.01, 0.01);
+      g.font = "italic 900 18px 'Arial Black', Impact, sans-serif"; g.textBaseline = "middle";
+      g.fillStyle = JP.goldHi; g.fillText("JACKPOT", 0, 0);
+      g.restore();
+      boltRow(g, px0 + 0.12, -py + 0.08, px1 - 0.3, -py + 0.08, 0.38);
+      boltRow(g, px0 + 0.12, py - 0.08, px1 - 0.3, py - 0.08, 0.38);
+      return;
+    }
     g.fillStyle = steel(g, 0, -W, 0, W, ["#3a3532", "#211d1b", "#141210"]);
     poly(g, [[-L, -W + 0.18], [-L + 0.18, -W], [L - ch, -W], [L, -W + ch], [L, W - ch], [L - ch, W], [-L + 0.18, W], [-L, W - 0.18]]); g.fill();
     g.strokeStyle = "rgba(255,255,255,.12)"; g.lineWidth = 0.035; g.stroke();
@@ -479,7 +534,7 @@
   function robotSprites(doc, th, themeKey, ppf) {
     return cached(`bots|${themeKey}|${ppf}`, () => {
       const o = doc.our, e = doc.enemy;
-      const eFront = Math.max(e.half_len + 0.4, e.fore + e.rad + 0.3);
+      const eFront = Math.max(e.half_len + (e.jackpot ? 0.85 : 0.4), e.fore + e.rad + 0.35);
       const usSpr = sprite(-o.half_len - 0.1, -o.half_wid - 0.1, 2 * o.half_len + 0.2 + FORK_FT, 2 * o.half_wid + 0.2, ppf, g => paintUs(g, o, th));
       const eW = Math.max(e.half_wid, (e.wide || 0) + 0.4, e.rad > 0.8 ? 0 : 0) + 0.15;
       const themSpr = sprite(-e.half_len - 0.1, -eW, e.half_len + 0.1 + eFront, 2 * eW, ppf, g => paintThem(g, e, th));
@@ -565,6 +620,36 @@
       if (sp > 0.05) { g.fillStyle = `rgba(230,234,238,${0.22 * sp})`; g.fillRect(x0 - R, -Wd, 2 * R, 2 * Wd); }
       g.restore();
       g.strokeStyle = th.them; g.lineWidth = 0.04; g.globalAlpha = 0.6 + 0.4 * sp; rr(g, x0 - R, -Wd, 2 * R, 2 * Wd, 0.08); g.stroke(); g.globalAlpha = 1;
+      return;
+    }
+    // JackPot: Double-Diamond twin parallel AR500 vertical discs spinning inside the front forks
+    if (e.jackpot && e.weapon === "vert") {
+      if (sp > 0.03) {
+        const bg = g.createLinearGradient(x0 - R, 0, x0 + R, 0);
+        bg.addColorStop(0, "rgba(240,194,67,0)"); bg.addColorStop(0.5, `rgba(240,194,67,${0.26 * sp})`); bg.addColorStop(1, `rgba(217,34,50,${0.18 * sp})`);
+        g.fillStyle = bg; g.fillRect(x0 - R, -Wd, 2 * R, 2 * Wd);
+      }
+      g.strokeStyle = JP.red; g.globalAlpha = 0.45 + 0.45 * sp; g.lineWidth = Math.max(0.035, cssPx * 1.3);
+      g.setLineDash([0.16, 0.1]); g.lineDashOffset = -phase * 0.35; g.strokeRect(x0 - R, -Wd, 2 * R, 2 * Wd); g.setLineDash([]); g.globalAlpha = 1;
+      // Cross axle
+      g.fillStyle = steel(g, 0, -0.07, 0, 0.07, ["#c6cdd6", "#424952"]); g.fillRect(x0 - 0.07, -Wd * 0.72, 0.14, 2 * Wd * 0.72);
+      // Twin vertical discs at y = +-discOff
+      const discOff = Math.min(Wd * 0.46, 0.42), discW = 0.13;
+      for (const dy of [-discOff, discOff]) {
+        g.fillStyle = "rgba(0,0,0,.45)"; rr(g, x0 - R + 0.04, dy - discW / 2 + 0.05, 2 * R, discW, 0.04); g.fill();
+        g.fillStyle = steel(g, x0 - R, 0, x0 + R, 0, ["#4a5058", "#e8edf2", "#f6d365", "#e8edf2", "#4a5058"]);
+        rr(g, x0 - R, dy - discW / 2, 2 * R, discW, 0.04); g.fill();
+        // Spinning double-diamond impactor teeth
+        for (let k = 0; k < 2; k++) {
+          const phi = phase + k * Math.PI, c = Math.cos(phi);
+          if (c < -0.1) continue;
+          const tx = x0 + R * 0.92 * Math.sin(phi);
+          g.globalAlpha = 0.55 + 0.45 * Math.max(0, c);
+          g.fillStyle = JP.red; rr(g, tx - 0.12, dy - discW * 0.75, 0.24, discW * 1.5, 0.03); g.fill();
+          g.fillStyle = JP.goldHi; g.fillRect(tx - 0.05, dy - discW * 0.75, 0.10, discW * 1.5);
+        }
+        g.globalAlpha = 1;
+      }
       return;
     }
     // vert: an eggbeater across the forks. From above each blade is a bar across the row,
@@ -997,9 +1082,13 @@
     const usPts = [[o.half_len, o.half_wid, 0], [o.half_len, -o.half_wid, 0], [-o.half_len, o.half_wid, 0], [-o.half_len, -o.half_wid, 0], [-o.aft + (o.aft + o.fore) * s.arm, 0, o.rad]];
     const enPts = [[e.half_len, e.half_wid, 0], [e.half_len, -e.half_wid, 0], [-e.half_len, e.half_wid, 0], [-e.half_len, -e.half_wid, 0]];
     if (e.weapon !== "none") enPts.push(...(e.rad > 0.8 ? [[e.fore, 0, e.rad]] : [[e.fore, e.wide, e.rad], [e.fore, -e.wide, e.rad]]));
+    const enLabel = e.jackpot ? (e.tactic === "You" ? "YOU (JACKPOT)" : "JACKPOT")
+      : e.traves ? (e.tactic === "You" ? "YOU (TRAVES)" : "TRAVES")
+      : String(e.tactic || "Opponent").toUpperCase();
+    const enSub = themThrown ? "THROWN" : (e.jackpot || e.traves) && e.tactic !== "You" ? String(e.tactic || "").toUpperCase() : "";
     const tags = [
-      { name: "US", sub: usThrown ? "THROWN" : "", col: th.us, x: s.ox, y: s.oy, ext: extent(s.oa, usPts) },
-      { name: String(e.tactic || "Opponent").toUpperCase(), sub: themThrown ? "THROWN" : "", col: th.them, x: s.ex, y: s.ey, ext: extent(s.ea, enPts) },
+      { name: "NEMESIS", sub: usThrown ? "THROWN" : "", col: th.us, x: s.ox, y: s.oy, ext: extent(s.oa, usPts) },
+      { name: enLabel, sub: enSub, col: th.them, x: s.ex, y: s.ey, ext: extent(s.ea, enPts) },
     ];
     setFont(g, 700, fs);
     for (const T of tags) {

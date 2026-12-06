@@ -7,7 +7,11 @@ window. Nothing heavy is imported here, so scripts can read these cheaply.
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import os
+import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -15,6 +19,14 @@ from typing import List, Optional, Sequence, Tuple
 DASHBOARD_DIR = Path(__file__).resolve().parent.parent  # nemesis_dashboard/
 DIST_DIR = DASHBOARD_DIR / "dist"                       # the built page (npm run build)
 LOG_DIR = Path(os.environ.get("NEMESIS_LOG_DIR") or DASHBOARD_DIR.parent / "logs")
+CAMERA_SETTINGS_PATH = DASHBOARD_DIR / "camera_settings.json"
+
+_ORIENTATION_TO_VIDEOFLIP = {
+    "Normal": "none",
+    "Rotate 180": "rotate-180",
+    "Mirror left-right": "horizontal-flip",
+    "Flip upside down": "vertical-flip",
+}
 
 # =========================
 # Camera and vision
@@ -26,11 +38,84 @@ VIDEO_SOURCE = (
     "aravissrc camera-name=\"169.254.211.45\" ! "
     "video/x-bayer,format=rggb ! "
     "bayer2rgb ! videoconvert ! "
+    "videoflip method=rotate-180 ! "
     "video/x-raw,format=RGBA ! glupload ! "
     "glcolorconvert ! gldownload ! "
     "video/x-raw,format=BGR ! "
     "appsink max-buffers=1 drop=true sync=false"
 )
+
+_PIXEL_FORMAT_GSTREAMER = {
+    "Mono8": "video/x-raw,format=GRAY8 ! ",
+    "BayerRG8": "video/x-bayer,format=rggb ! bayer2rgb ! ",
+    "BayerBG8": "video/x-bayer,format=bggr ! bayer2rgb ! ",
+    "BayerGR8": "video/x-bayer,format=grbg ! bayer2rgb ! ",
+    "BayerGB8": "video/x-bayer,format=gbrg ! bayer2rgb ! ",
+    "RGB8": "video/x-raw,format=RGB ! ",
+    "BGR8": "video/x-raw,format=BGR ! ",
+}
+
+
+def _saved_videoflip_method(default: str = "rotate-180") -> str:
+    """Return GStreamer videoflip method from camera_settings.json (default rotate-180)."""
+    try:
+        if CAMERA_SETTINGS_PATH.is_file():
+            cfg = json.loads(CAMERA_SETTINGS_PATH.read_text(encoding="utf-8"))
+            orient = cfg.get("Orientation")
+            if orient in _ORIENTATION_TO_VIDEOFLIP:
+                return _ORIENTATION_TO_VIDEOFLIP[orient]
+    except Exception:
+        pass
+    return default
+
+
+def detect_video_source(fallback: str = VIDEO_SOURCE, orientation: Optional[str] = None) -> str:
+    """Build a GStreamer pipeline for the connected GigE camera (IP + pixel format + orientation)."""
+    try:
+        found = subprocess.run(
+            ["arv-tool-0.8"], capture_output=True, text=True, timeout=5
+        )
+    except Exception:
+        return fallback
+
+    match = re.search(r"\((\d{1,3}(?:\.\d{1,3}){3})\)", found.stdout)
+    if not match:
+        return fallback
+    try:
+        ip = str(ipaddress.IPv4Address(match[1]))
+    except ValueError:
+        return fallback
+
+    pixel_format = "BayerRG8"
+    try:
+        fmt = subprocess.run(
+            ["arv-tool-0.8", "--address", ip, "control", "PixelFormat"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        m = re.search(r"^\s*PixelFormat\s*=\s*(\S+)", fmt.stdout, re.M)
+        if m and m[1] in _PIXEL_FORMAT_GSTREAMER:
+            pixel_format = m[1]
+    except Exception:
+        pass
+
+    flip_method = (
+        _ORIENTATION_TO_VIDEOFLIP.get(orientation, orientation)
+        if orientation
+        else _saved_videoflip_method(default="rotate-180")
+    )
+    flip_stage = f"videoflip method={flip_method} ! " if flip_method and flip_method != "none" else ""
+
+    caps_and_convert = _PIXEL_FORMAT_GSTREAMER[pixel_format]
+    return (
+        f'aravissrc camera-name="{ip}" ! '
+        "queue max-size-buffers=1 leaky=downstream ! "
+        f"{caps_and_convert}videoconvert n-threads=4 ! "
+        f"{flip_stage}"
+        "video/x-raw,format=BGR ! "
+        "appsink max-buffers=1 drop=true sync=false"
+    )
 
 # Detector config (passed to the selected vision method via vision.get_detector).
 # Two classes (robot, nemesis), so Nemesis is told from the opponent by class, not by position.
@@ -39,6 +124,9 @@ VIDEO_SOURCE = (
 VISION_MODEL_PATH = "YOLO_models/all_fixes_1280.pt"
 VISION_MODEL_IMGSZ = 1280  # the size the model was trained at
 VISION_MODE = "seg"  # "seg" (mask polygons) or "box"
+VISION_CONF = float(os.environ.get("NEMESIS_YOLO_CONF", "0.50"))  # detection confidence threshold for both robots
+# Auto-load sibling TensorRT .engine when present and fresh (override with NEMESIS_TENSORRT=0)
+YOLO_USE_TENSORRT = os.environ.get("NEMESIS_TENSORRT", "1").strip().lower() not in ("0", "false", "no")
 
 # =========================
 # Stream to the browser (independent of capture and vision)
@@ -59,10 +147,12 @@ FIGHT_HOMOGRAPHY_PATH = "fight_video_homography.json"
 
 # =========================
 # Homography (pixel <-> arena coordinates)
-# TODO: refill these - cleared for now, to be re-derived later.
+# Default 4 corners of a 48x48 ft BattleBox (counter-clockwise from (0, 0));
+# click "Map Arena" on the dashboard to set custom corners and dimensions.
 # =========================
+ARENA_HOMOGRAPHY_PATH = "arena_homography.json"
 DEFAULT_CLICKED_POINTS: List[Tuple[float, float]] = []  # pixel-space points seeding the default homography
-HOMOG_DEST: List[Tuple[float, float]] = []              # arena-space destination points (planar)
+HOMOG_DEST: List[Tuple[float, float]] = [(0.0, 0.0), (48.0, 0.0), (48.0, 48.0), (0.0, 48.0)]
 HOMOG_DEST3D: List[Tuple[float, float]] = []            # arena-space destination points (3D pose)
 NEMESIS_CENTER_HEIGHT = 1.0  # TODO
 
@@ -98,7 +188,9 @@ class Config:
     vision_fps: float = VISION_FPS
     vision_model_path: str = VISION_MODEL_PATH
     vision_mode: str = VISION_MODE
+    vision_conf: float = VISION_CONF
     yolo_imgsz: Optional[int] = VISION_MODEL_IMGSZ  # None = the detector's default
+    yolo_use_tensorrt: bool = field(default_factory=lambda: YOLO_USE_TENSORRT)
 
     # Stream
     stream_fps: float = STREAM_FPS
@@ -122,10 +214,12 @@ class Config:
     allow_hosts: Tuple[str, ...] = ()            # extra host names the page may be opened under
 
     # ROS; start_manual True = the driver has the robot until OVERRIDE is pressed
+    # Always defaults to MANUAL (True); only NEMESIS_START_MANUAL=0 opts out (e.g. smoke tests)
     use_ros: bool = True
-    start_manual: bool = field(default_factory=lambda: os.environ.get("NEMESIS_START_MANUAL") == "1")
+    start_manual: bool = field(default_factory=lambda: os.environ.get("NEMESIS_START_MANUAL", "1") != "0")
 
     # Homography
+    arena_homography_path: str = ARENA_HOMOGRAPHY_PATH
     homog_dest: Sequence = field(default_factory=lambda: list(HOMOG_DEST))
     homog_dest_3d: Sequence = field(default_factory=lambda: list(HOMOG_DEST3D))
     default_clicked_points: Sequence = field(default_factory=lambda: list(DEFAULT_CLICKED_POINTS))

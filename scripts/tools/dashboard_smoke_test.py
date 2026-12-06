@@ -128,7 +128,7 @@ async def run_checks(base, origin):
             # 4. Messages
             msg = await receive_until(ws, is_text("state"), 3)
             state = json.loads(msg.data)["data"] if msg is not None and msg.type == aiohttp.WSMsgType.TEXT else None
-            check("state on connect", state is not None and state.get("override") is False)
+            check("state on connect (defaults to manual)", state is not None and state.get("override") is True)
             msg = await receive_until(ws, is_text("vision"), 10)
             check("vision messages", msg is not None and msg.type == aiohttp.WSMsgType.TEXT
                   and json.loads(msg.data).get("detW") == 320)
@@ -143,7 +143,10 @@ async def run_checks(base, origin):
             msg = await receive_until(ws, is_frame, 3)
             check("next frame after 'ready'", msg is not None and msg.type == aiohttp.WSMsgType.BINARY)
 
-            # 6. OVERRIDE
+            # 6. OVERRIDE (starts manual -> autonomous -> manual -> manual twice -> autonomous)
+            await ws.send_json({"type": "override", "manual": False})
+            msg = await receive_until(ws, lambda m: is_text("state")(m) and not json.loads(m.data)["data"]["override"], 3)
+            check("override -> autonomous reaches the page", msg is not None)
             await ws.send_json({"type": "override", "manual": True})
             msg = await receive_until(ws, lambda m: is_text("state")(m) and json.loads(m.data)["data"]["override"], 3)
             check("override -> manual reaches the page", msg is not None)
