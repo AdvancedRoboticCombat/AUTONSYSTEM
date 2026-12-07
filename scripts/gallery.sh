@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="/home/arc-lab-pc/ZAC_AUTON"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATASET="${1:-$ROOT/ZACVISIONQUEST/dataset/dec04_clean}"
 PORT="${PORT:-8765}"
 

@@ -3,9 +3,9 @@ Build an ultra-clean, zero-leak, SAM 2.1-segmented YOLO segmentation dataset fro
 visually audited Dec 4, 2026 BattleBox recordings.
 
 Usage:
-    /home/arc-lab-pc/ZAC_AUTON/.venv/bin/python /home/arc-lab-pc/ZAC_AUTON/ZACVISIONQUEST/build_dec04_dataset.py
+    .venv/bin/python ZACVISIONQUEST/build_dec04_dataset.py
 
-Outputs under /home/arc-lab-pc/ZAC_AUTON/ZACVISIONQUEST/dataset/dec04_clean/:
+Outputs under ZACVISIONQUEST/dataset/dec04_clean/:
     train/{images,labels}/        real solo Nemesis, real solo Opponent, 2-robot composites, empty hard negatives
     valid/{images,labels}/        100% pure real held-out frames (disjoint late 213524 + disjoint 200120 clips)
     data_dec04_valid.yaml         YOLO validation YAML (0: robot, 1: nemesis)
@@ -36,8 +36,9 @@ from USETHISFORFINETUNE import opponents as load_tv_unity_opponents  # noqa: E40
 
 DATA = HERE / "dataset"
 OUT_DEFAULT = DATA / "dec04_clean"
-REC = Path("/home/arc-lab-pc/ZAC_AUTON/nemesis_dashboard/saved_camera_recordings/auto")
-YOLO_WEIGHTS = Path("/home/arc-lab-pc/ZAC_AUTON/nemesis_dashboard/YOLO_models/archive/all_fixes_1280_baseline.pt")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REC = REPO_ROOT / "nemesis_dashboard/saved_camera_recordings/auto"
+YOLO_WEIGHTS = REPO_ROOT / "nemesis_dashboard/YOLO_models/archive/all_fixes_1280_baseline.pt"
 SAM_WEIGHTS = HERE / "weights" / "sam2.1_b.pt"
 
 ROBOT, NEMESIS = 0, 1

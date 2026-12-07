@@ -36,7 +36,7 @@ import cv2
 import numpy as np
 import torch
 
-REPO_ROOT = Path("/home/arc-lab-pc/ZAC_AUTON")
+REPO_ROOT = Path(__file__).resolve().parents[1]
 ZVQ = REPO_ROOT / "ZACVISIONQUEST"
 DASH_DIR = REPO_ROOT / "nemesis_dashboard"
 for p in (str(ZVQ), str(DASH_DIR)):

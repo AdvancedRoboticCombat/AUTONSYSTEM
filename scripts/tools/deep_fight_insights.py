@@ -32,7 +32,7 @@ import pandas as pd
 import yaml
 from scipy.signal import savgol_filter
 
-REPO_ROOT = Path("/home/arc-lab-pc/ZAC_AUTON")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 REC_DIR = REPO_ROOT / "nemesis_dashboard" / "saved_camera_recordings" / "auto" / "20261205_141555"
 POLICY_YAML = REPO_ROOT / "nemesis_policy_engine" / "config" / "saw_policy.yaml"
 HOMOG_JSON = REPO_ROOT / "nemesis_dashboard" / "arena_homography.json"

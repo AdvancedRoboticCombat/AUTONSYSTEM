@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-DEFAULT_DATASET = Path("/home/arc-lab-pc/ZAC_AUTON/ZACVISIONQUEST/dataset/dec04_clean")
+DEFAULT_DATASET = Path(__file__).resolve().parent / "dataset/dec04_clean"
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 CLASS_NAMES = {0: "robot", 1: "nemesis"}
 

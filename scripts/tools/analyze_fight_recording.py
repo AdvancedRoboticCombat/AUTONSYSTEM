@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from scipy.signal import savgol_filter
 
-REPO_ROOT = Path("/home/arc-lab-pc/ZAC_AUTON")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DASH_DIR = REPO_ROOT / "nemesis_dashboard"
 for p in (str(DASH_DIR), str(REPO_ROOT / "auton_training")):
     if p not in sys.path:
