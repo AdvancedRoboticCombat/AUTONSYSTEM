@@ -1,0 +1,9 @@
+t,event,maneuver,detail
+1796582624.655296,override_off,,the switch as first heard
+1796582630.270516,waiting,still,waiting for /nemesis/override (is the dashboard running?)
+1796582630.420366,waiting,still,waiting for the robot to stand still: not a full second of position fixes yet
+1796582634.050503,maneuver_start,still,"nothing for 2.01 s; 2.01 s in all; from (22.5, 23.7), heading -180 deg"
+1796582636.060375,maneuver_end,still,
+1796582639.093181,maneuver_start,step_fwd_0.6,"throttle +0.33 for 0.51 s, level lowered from +0.60 to fit; 2.52 s in all; from (22.5, 23.9), heading -180 deg"
+1796582641.610390,maneuver_end,step_fwd_0.6,
+1796582641.643462,waiting,step_rev_0.6,"not enough room — need 9.8 ft behind, have 10.7 ft ahead & 7.9 ft behind (at (22.7, 23.9), heading -180 deg +/- 40 deg)"

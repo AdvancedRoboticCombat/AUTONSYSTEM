@@ -1,0 +1,6 @@
+t,event,maneuver,detail
+1796583287.486166,override_off,,the switch as first heard
+1796583296.391854,waiting,still,waiting for /nemesis/override (is the dashboard running?)
+1796583296.511814,waiting,still,waiting for the robot to stand still: not a full second of position fixes yet
+1796583301.101754,maneuver_start,still,"nothing for 2.01 s; 2.01 s in all; from (18.3, 22.9), heading +180 deg"
+1796583303.051889,abort,still,another controller appeared on /policy/channels (e.g. saw_policy_node)

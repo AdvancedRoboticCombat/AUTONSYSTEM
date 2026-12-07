@@ -1,0 +1,174 @@
+{
+  "recording_dir": "/home/arc-lab-pc/ZAC_AUTON/nemesis_dashboard/saved_camera_recordings/auto/20261205_141555",
+  "fight_window_s": [
+    460.87,
+    621.16
+  ],
+  "fight_duration_s": 160.3,
+  "frames_analyzed": 7491,
+  "stride": 2,
+  "nemesis": {
+    "name": "nemesis",
+    "start_xy_ft": [
+      24.06,
+      9.47
+    ],
+    "detected_frames_conf25": 7238,
+    "detect_rate_conf25_pct": 96.6,
+    "detect_rate_conf50_pct": 85.7,
+    "cls1_nemesis_pct": 19.6,
+    "cls0_robot_pct": 80.4,
+    "median_conf": 0.796,
+    "max_dropout_s": 0.862,
+    "total_travel_ft": 1732.7,
+    "speed_peak_fts": 19.69,
+    "speed_max_fts": 24.63,
+    "speed_p95_fts": 8.43,
+    "speed_mean_fts": 3.24,
+    "speed_peak_mps": 6.0,
+    "speed_peak_mph": 13.4,
+    "accel_peak_fts2": 54.3,
+    "accel_peak_g": 1.69,
+    "brake_peak_fts2": 54.7,
+    "brake_peak_g": 1.7,
+    "total_accel_p99_fts2": 70.9
+  },
+  "opponent": {
+    "name": "opponent",
+    "start_xy_ft": [
+      23.08,
+      41.07
+    ],
+    "detected_frames_conf25": 7348,
+    "detect_rate_conf25_pct": 98.1,
+    "detect_rate_conf50_pct": 95.9,
+    "cls1_nemesis_pct": 0.9,
+    "cls0_robot_pct": 99.1,
+    "median_conf": 0.875,
+    "max_dropout_s": 0.896,
+    "total_travel_ft": 1586.5,
+    "speed_peak_fts": 15.45,
+    "speed_max_fts": 24.7,
+    "speed_p95_fts": 9.88,
+    "speed_mean_fts": 3.44,
+    "speed_peak_mps": 4.71,
+    "speed_peak_mph": 10.5,
+    "accel_peak_fts2": 51.5,
+    "accel_peak_g": 1.6,
+    "brake_peak_fts2": 50.0,
+    "brake_peak_g": 1.55,
+    "total_accel_p99_fts2": 63.5
+  },
+  "imu_global": {
+    "total_rows": 5554,
+    "sane_rows": 5331,
+    "corrupt_rf_rows": 219,
+    "imu_fault_rows": 4,
+    "corrupt_pct": 3.94,
+    "dev_ts_resets": 123
+  },
+  "imu_combat": {
+    "packets_in_fight": 1306,
+    "effective_hz": 8.15,
+    "max_gap_s": 4.19,
+    "gaps_over_0_3s": 75,
+    "gaps_over_1_0s": 21,
+    "turn_rate_max_rps": 15.72,
+    "turn_rate_p99_rps": 6.92,
+    "turn_rate_p95_rps": 4.3,
+    "turn_rate_p99_dps": 396.3,
+    "alpha_p95_rps2": 19.7,
+    "alpha_p99_rps2": 38.3,
+    "peak_impact_g": 13.07,
+    "imu_cam_accel_corr": 0.209,
+    "top_impacts": [
+      {
+        "t_s": 477.11,
+        "a_xyz_g": 4.14,
+        "a_xy_g": 2.57,
+        "gz_rps": -2.53,
+        "sep_ft": 6.17
+      },
+      {
+        "t_s": 488.06,
+        "a_xyz_g": 6.26,
+        "a_xy_g": 1.39,
+        "gz_rps": 0.91,
+        "sep_ft": 3.16
+      },
+      {
+        "t_s": 510.22,
+        "a_xyz_g": 5.63,
+        "a_xy_g": 3.37,
+        "gz_rps": -3.03,
+        "sep_ft": 4.66
+      },
+      {
+        "t_s": 542.41,
+        "a_xyz_g": 13.07,
+        "a_xy_g": 13.07,
+        "gz_rps": 15.72,
+        "sep_ft": 5.03
+      },
+      {
+        "t_s": 578.47,
+        "a_xyz_g": 4.72,
+        "a_xy_g": 1.29,
+        "gz_rps": -1.83,
+        "sep_ft": 2.42
+      },
+      {
+        "t_s": 586.94,
+        "a_xyz_g": 5.7,
+        "a_xy_g": 1.09,
+        "gz_rps": -1.18,
+        "sep_ft": 2.68
+      },
+      {
+        "t_s": 601.32,
+        "a_xyz_g": 3.97,
+        "a_xy_g": 1.02,
+        "gz_rps": 0.0,
+        "sep_ft": 3.82
+      },
+      {
+        "t_s": 608.33,
+        "a_xyz_g": 4.0,
+        "a_xy_g": 0.68,
+        "gz_rps": -0.08,
+        "sep_ft": 8.16
+      }
+    ]
+  },
+  "sim_comparison": {
+    "v_max_ft_s": {
+      "real_peak": 19.69,
+      "sim_range": [
+        24.9,
+        32.4
+      ]
+    },
+    "yaw_rate_rps": {
+      "real_p99": 6.92,
+      "real_max": 15.72,
+      "sim_range": [
+        4.12,
+        8.25
+      ]
+    },
+    "accel_ft_s2": {
+      "real_p98": 54.3,
+      "sim_range": [
+        23.1,
+        88.6
+      ]
+    },
+    "alpha_rps2": {
+      "real_p95": 19.7,
+      "sim_range": [
+        5.5,
+        36.9
+      ]
+    }
+  }
+}

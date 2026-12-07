@@ -1,0 +1,241 @@
+{
+  "pos_noise_audit": {
+    "nemesis_median_ft": 0.1077,
+    "nemesis_rms_ft": 0.2149,
+    "nemesis_p95_ft": 0.4534,
+    "opponent_median_ft": 0.102,
+    "opponent_rms_ft": 0.1757,
+    "sim_pos_noise_dr_ft": [
+      0.03,
+      0.35
+    ],
+    "by_arena_depth": {
+      "far_blue_y_5_18ft": {
+        "samples": 672,
+        "rms_ft": 0.2004,
+        "median_ft": 0.1385,
+        "p95_ft": 0.3979,
+        "median_inches": 1.66
+      },
+      "mid_arena_y_18_30ft": {
+        "samples": 2056,
+        "rms_ft": 0.2063,
+        "median_ft": 0.111,
+        "p95_ft": 0.4273,
+        "median_inches": 1.33
+      },
+      "near_red_y_30_43ft": {
+        "samples": 3467,
+        "rms_ft": 0.2224,
+        "median_ft": 0.1005,
+        "p95_ft": 0.4886,
+        "median_inches": 1.21
+      }
+    }
+  },
+  "heading_shock_audit": {
+    "straight_burst_samples": 205,
+    "fwd_mode_pct": 64.9,
+    "rev_mode_pct": 35.1,
+    "pre_13g_median_err_deg": 4.74,
+    "post_13g_median_err_deg": -16.28,
+    "net_yaw_jump_across_13g_hit_deg": -21.02,
+    "overall_axial_mad_deg": 18.66,
+    "imu_gz_vs_cam_turn_corr": 0.223,
+    "sim_dr_hdg_kick_note": "Validates orientation yaw stability across 13.07g / 900 deg/s impact"
+  },
+  "geofence_keepout_audit": {
+    "robot_radius_ft": 1.917,
+    "hard_margin_ft": 0.8,
+    "soft_margin_ft": 2.5,
+    "nem_inside_keepout_pct": 0.03,
+    "nem_inside_hard_zone_pct": 25.18,
+    "nem_inside_soft_zone_pct": 44.79,
+    "nem_unrestricted_open_zone_pct": 55.21,
+    "min_center_clearance_ft": 1.04,
+    "keepout_box_intrusions": [
+      {
+        "box_idx": 5,
+        "box_x0x1y0y1_ft": [
+          2.0,
+          46.0,
+          4.0,
+          6.0
+        ],
+        "robot_centers_inside": 0,
+        "centers_within_1ft": 27
+      },
+      {
+        "box_idx": 8,
+        "box_x0x1y0y1_ft": [
+          2.0,
+          22.0,
+          8.0,
+          10.0
+        ],
+        "robot_centers_inside": 2,
+        "centers_within_1ft": 11
+      },
+      {
+        "box_idx": 12,
+        "box_x0x1y0y1_ft": [
+          2.0,
+          4.0,
+          14.0,
+          42.0
+        ],
+        "robot_centers_inside": 62,
+        "centers_within_1ft": 101
+      },
+      {
+        "box_idx": 14,
+        "box_x0x1y0y1_ft": [
+          36.0,
+          46.0,
+          26.0,
+          30.0
+        ],
+        "robot_centers_inside": 0,
+        "centers_within_1ft": 22
+      },
+      {
+        "box_idx": 15,
+        "box_x0x1y0y1_ft": [
+          34.0,
+          48.0,
+          30.0,
+          34.0
+        ],
+        "robot_centers_inside": 0,
+        "centers_within_1ft": 54
+      }
+    ]
+  },
+  "traction_bleed_audit": {
+    "free_a_long_p99_g": 2.51,
+    "free_a_lat_p99_g": 2.19,
+    "free_total_g_p99": 2.89,
+    "speed_vs_turn_bleed": [
+      {
+        "gz_range_rps": [
+          0.0,
+          1.0
+        ],
+        "samples": 1224,
+        "speed_p95_fts": 6.75,
+        "speed_max_fts": 25.12
+      },
+      {
+        "gz_range_rps": [
+          1.0,
+          2.5
+        ],
+        "samples": 522,
+        "speed_p95_fts": 18.89,
+        "speed_max_fts": 24.14
+      },
+      {
+        "gz_range_rps": [
+          2.5,
+          4.5
+        ],
+        "samples": 243,
+        "speed_p95_fts": 17.11,
+        "speed_max_fts": 20.07
+      },
+      {
+        "gz_range_rps": [
+          4.5,
+          8.0
+        ],
+        "samples": 48,
+        "speed_p95_fts": 7.91,
+        "speed_max_fts": 8.27
+      }
+    ]
+  },
+  "occlusion_dropout_audit": {
+    "clinch_frames_pct": 40.0,
+    "nem_miss_conf25_open_pct": 1.09,
+    "nem_miss_conf25_clinch_pct": 6.8,
+    "opp_miss_conf25_open_pct": 0.93,
+    "opp_miss_conf25_clinch_pct": 3.37,
+    "clinch_to_open_miss_ratio": 6.24,
+    "nem_dropouts_conf25": {
+      "events": 76,
+      "events_per_min": 29.27,
+      "median_s": 0.021,
+      "p95_s": 0.208,
+      "max_s": 0.832,
+      "over_0_5s": 2
+    },
+    "nem_dropouts_conf50_old_engine": {
+      "events": 518,
+      "events_per_min": 199.47,
+      "median_s": 0.021,
+      "p95_s": 0.104,
+      "max_s": 0.915,
+      "over_0_5s": 3
+    },
+    "opp_dropouts_conf50": {
+      "events": 129,
+      "events_per_min": 49.67,
+      "median_s": 0.021,
+      "p95_s": 0.104,
+      "max_s": 0.874,
+      "over_0_5s": 2
+    }
+  },
+  "tactical_and_knockback_audit": {
+    "time_clinch_lt_4ft_pct": 40.2,
+    "time_strike_4_8ft_pct": 26.0,
+    "time_mid_8_16ft_pct": 19.0,
+    "time_far_gt_16ft_pct": 14.9,
+    "human_speeds_under_max_throttle_0_4_pct": 96.5,
+    "saw_policy_opponent_kind_current": "horizontal",
+    "impacts_knockback": [
+      {
+        "ft_s": 24.25,
+        "imu_planar_g": 3.64,
+        "peak_gz_rps": -1.8,
+        "delta_v_ft_s": 3.5,
+        "sep_ft": 2.85
+      },
+      {
+        "ft_s": 49.34,
+        "imu_planar_g": 3.35,
+        "peak_gz_rps": -2.98,
+        "delta_v_ft_s": 6.29,
+        "sep_ft": 4.47
+      },
+      {
+        "ft_s": 81.54,
+        "imu_planar_g": 13.02,
+        "peak_gz_rps": 15.65,
+        "delta_v_ft_s": 7.97,
+        "sep_ft": 5.1
+      },
+      {
+        "ft_s": 95.79,
+        "imu_planar_g": 3.68,
+        "peak_gz_rps": -7.48,
+        "delta_v_ft_s": 6.44,
+        "sep_ft": 5.4
+      },
+      {
+        "ft_s": 123.64,
+        "imu_planar_g": 3.62,
+        "peak_gz_rps": 1.99,
+        "delta_v_ft_s": 2.3,
+        "sep_ft": 3.1
+      },
+      {
+        "ft_s": 126.9,
+        "imu_planar_g": 3.93,
+        "peak_gz_rps": -8.22,
+        "delta_v_ft_s": 10.12,
+        "sep_ft": 4.94
+      }
+    ]
+  }
+}

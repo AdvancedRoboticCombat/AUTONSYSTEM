@@ -131,6 +131,7 @@ class SawPolicyNode(Node):
         self.opp_weapon_stale_s = max(0.0, float(P("opp_weapon_stale_s", 0.25)))
         self.gyro_sign = float(P("gyro_sign", 1.0))
         self.yaw_source = str(P("yaw_source", "orientation"))
+        self.use_flow_yaw = bool(P("use_flow_yaw", True))
         if self.yaw_source not in ("orientation", "gyro"):
             raise ValueError(f"yaw_source must be orientation or gyro, not {self.yaw_source!r}")
         raw_hdg = self.declare_parameter(
@@ -191,6 +192,9 @@ class SawPolicyNode(Node):
         self._imu_moving_since = None         # time we started commanding motion without stopping
         self._yaw_last = None                 # IMU orientation yaw at the last message
         self._dyaw = 0.0                      # yaw turned through since the last control step
+        self._flow_dyaw_since_imu = 0.0       # optical-flow dyaw applied since last IMU anchor (prevents double-count)
+        self._flow_omega = 0.0                # latest optical-flow yaw rate (rad/s) for inter-IMU backup
+        self._flow_t = None                   # rclpy Time of latest valid optical-flow dyaw
         self._erpm = None
 
         # Signal-loss & clean-recovery tracking
@@ -213,6 +217,7 @@ class SawPolicyNode(Node):
         self.create_subscription(PointStamped, "/nemesis/centroid", self._on_own, 10)
         self.create_subscription(PointStamped, "/opponent/centroid", self._on_opp, 10)
         self.create_subscription(Imu, "/nemesis/imu", self._on_imu, 50)
+        self.create_subscription(Float32MultiArray, "/nemesis/flow_dyaw", self._on_flow_dyaw, 20)
         self.create_subscription(Bool, "/nemesis/override", self._on_override, 10)
         self.create_subscription(Empty, "/nemesis/policy/reset", self._on_reset, 10)
         self.create_subscription(Float64, "/nemesis/weapon/erpm", self._on_erpm, 10)
@@ -321,12 +326,20 @@ class SawPolicyNode(Node):
                 self.get_logger().warn("Ignoring /nemesis/imu packet with non-finite yaw.", throttle_duration_sec=2)
                 return
             if self._yaw_last is not None:
-                self._dyaw += _wrap(yaw - self._yaw_last)
+                imu_dyaw = _wrap(yaw - self._yaw_last)
+                # Subtract optical-flow dyaw already applied since the previous IMU packet so
+                # heading snaps cleanly to exact BNO08x quaternion with ZERO double-counting or drift.
+                flow_acc = float(getattr(self, "_flow_dyaw_since_imu", 0.0))
+                self._dyaw += _wrap(imu_dyaw - flow_acc)
+            self._flow_dyaw_since_imu = 0.0
             self._yaw_last = yaw
         elif self._imu_stamp is not None:
             dt = stamp - self._imu_stamp
             if math.isfinite(dt):
-                self._dyaw += (self.gyro_sign * gz_raw) * min(max(dt, 0.0), 0.2)
+                imu_dyaw = (self.gyro_sign * gz_raw) * min(max(dt, 0.0), 0.2)
+                flow_acc = float(getattr(self, "_flow_dyaw_since_imu", 0.0))
+                self._dyaw += _wrap(imu_dyaw - flow_acc)
+            self._flow_dyaw_since_imu = 0.0
 
         now = self.get_clock().now()
         # Exclude header stamp (PC arrival time) so retransmitted frozen sensor data trips imu_frozen_s
@@ -337,6 +350,29 @@ class SawPolicyNode(Node):
         self._gyro = self.gyro_sign * gz_raw
         self._imu_stamp = stamp
         self._imu_t = now
+
+    def _on_flow_dyaw(self, msg):
+        """Inter-IMU optical-flow rotation [dyaw_rad, omega_rps, dt_s, inliers] in arena coords."""
+        if not bool(getattr(self, "use_flow_yaw", True)):
+            return
+        data = msg.data
+        if len(data) < 2:
+            return
+        dyaw_arena = float(data[0])
+        omega_arena = float(data[1])
+        if not (math.isfinite(dyaw_arena) and math.isfinite(omega_arena)):
+            return
+        if abs(dyaw_arena) > 0.65 or abs(omega_arena) > 16.0:
+            return
+        # Mirror sign if arena.y_down is True (matches arena.heading_to_sim)
+        dyaw_sim = -dyaw_arena if getattr(self.arena, "y_down", False) else dyaw_arena
+        omega_sim = -omega_arena if getattr(self.arena, "y_down", False) else omega_arena
+        # Only bridge between IMU packets once IMU has initialized
+        if self._yaw_last is not None or self._imu_stamp is not None:
+            self._dyaw += dyaw_sim
+            self._flow_dyaw_since_imu = float(getattr(self, "_flow_dyaw_since_imu", 0.0)) + dyaw_sim
+            self._flow_omega = omega_sim
+            self._flow_t = self.get_clock().now()
 
     def _on_erpm(self, msg):
         if math.isfinite(msg.data):
@@ -349,6 +385,9 @@ class SawPolicyNode(Node):
     def _reset_imu_deltas(self):
         """Clear IMU delta & frozen-packet state so recovery starts cleanly without a yaw jump."""
         self._dyaw = 0.0
+        self._flow_dyaw_since_imu = 0.0
+        self._flow_omega = 0.0
+        self._flow_t = None
         self._gyro = 0.0
         self._yaw_last = None
         self._imu_stamp = None
@@ -499,9 +538,15 @@ class SawPolicyNode(Node):
             self._own_was_lost = False
             self._recovered_at = now
 
-        # Decay stale gyro smoothly during brief LoRa gaps (> 0.15 s) so pre-dropout spin rates
-        # cannot trick the policy or block HeadingEstimator camera course updates
+        # Decay stale gyro smoothly during brief LoRa gaps (> 0.15 s); if fresh masked optical-flow
+        # yaw rate is available (< 0.08 s old), blend it in as a live inter-IMU yaw-rate backup!
         gyro_eff = self._gyro * math.exp(-(imu_age - 0.15) / 0.20) if imu_age > 0.15 else self._gyro
+        flow_t = getattr(self, "_flow_t", None)
+        if bool(getattr(self, "use_flow_yaw", True)) and imu_age > 0.10 and flow_t is not None:
+            flow_age = self._age(flow_t)
+            if 0.0 <= flow_age <= 0.08 and math.isfinite(getattr(self, "_flow_omega", 0.0)):
+                w_flow = min(1.0, (imu_age - 0.10) / 0.15)
+                gyro_eff = (1.0 - w_flow) * gyro_eff + w_flow * float(self._flow_omega)
 
         # Keep the heading estimate running with healthy data
         if not self._tracking and math.isfinite(x) and math.isfinite(y) and math.isfinite(ex) and math.isfinite(ey):

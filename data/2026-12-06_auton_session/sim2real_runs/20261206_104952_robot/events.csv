@@ -1,0 +1,15 @@
+t,event,maneuver,detail
+1796582995.091079,override_off,,the switch as first heard
+1796583000.868707,waiting,still,waiting for /nemesis/override (is the dashboard running?)
+1796583000.988489,waiting,still,waiting for the robot to stand still: not a full second of position fixes yet
+1796583004.708705,maneuver_start,still,"nothing for 2.01 s; 2.01 s in all; from (22.7, 23.7), heading -180 deg"
+1796583006.718703,maneuver_end,still,
+1796583009.751464,maneuver_start,step_fwd_0.3,"throttle +0.30 for 0.57 s; 2.58 s in all; from (22.6, 23.8), heading -180 deg"
+1796583012.328621,maneuver_end,step_fwd_0.3,
+1796583015.391585,maneuver_start,step_rev_0.3,"throttle -0.25 for 0.51 s, level lowered from -0.30 to fit; 2.52 s in all; from (22.6, 23.6), heading -180 deg"
+1796583017.908754,maneuver_end,step_rev_0.3,
+1796583018.841141,waiting,step_fwd_0.6,"not enough room — need 9.8 ft ahead, have 9.8 ft ahead & 8.8 ft behind (at (22.0, 23.3), heading -180 deg +/- 40 deg)"
+1796583021.661111,waiting,step_fwd_0.6,"not enough room — need 9.8 ft ahead, have 9.8 ft ahead & 8.8 ft behind (at (21.9, 23.3), heading -180 deg +/- 40 deg)"
+1796583024.691104,maneuver_start,step_fwd_0.6,"throttle +0.32 for 0.51 s, level lowered from +0.60 to fit; 2.52 s in all; from (21.8, 23.8), heading -180 deg"
+1796583027.208622,maneuver_end,step_fwd_0.6,
+1796583027.241845,waiting,step_rev_0.6,"not enough room — need 9.8 ft behind, have 10.0 ft ahead & 8.2 ft behind (at (22.6, 23.4), heading -180 deg +/- 40 deg)"

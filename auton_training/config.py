@@ -196,17 +196,17 @@ SAW_ACT_DIM = 4               # throttle, turn, arm (fire / park), blade speed
 # has magnets, how fast it is, how the speed controllers follow a command, how
 # late the camera and the radio are. Keys are the names in environment.RANGES.
 SAW_DR = dict(
-    v_max=(1.10, 1.43),        # 24.9 to 32.4 ft/s (17.0 to 22.1 mph). V_MAX_FT stays 22.64 ft/s for obs/tread scaling.
+    v_max=(0.75, 1.25),        # 17.0 to 28.3 ft/s (calibrated 2026-12-06: floor tests 17.8-20.0 ft/s, Dec 5 box-rush 25.7 ft/s)
     grip=(0.30, 1.15),         # 0.3 to 0.5 is rubber on steel with no magnets
     yaw=(0.55, 1.10),          # treads scrub when they turn
     alpha=(0.30, 2.00),
     bleed=(0.05, 0.50),        # scrub only: what the treads cannot deliver at once is modelled on its own (DR_TREAD_SHARE)
-    tau=(0.03, 0.40),          # a speed controller on duty cycle follows far more slowly than one holding rpm
-    act_lag=(0.02, 0.12),      # the command goes out over a radio
+    tau=(0.08, 0.65),          # calibrated 2026-12-06: 250 lb + magnet drag + VESC ramp (~0.58s measured under turn scrub)
+    act_lag=(0.06, 0.28),      # calibrated 2026-12-06: PC -> audio PPM -> Zorro -> ELRS -> VESC (~210-328 ms pure delay)
     obs_lag=(0.03, 0.14),      # camera, detector, homography, then the same radio
     yaw_gain=(0.75, 1.15),
     pull=(-0.08, 0.08),
-    deadband=(0.00, 0.08),
+    deadband=(0.04, 0.22),     # calibrated 2026-12-06: BattleBox magnet/floor turn stiction measured ~0.20
     pos_noise=(0.03, 0.35),    # "a few inches off"
     en_pos_noise=(0.05, 0.45),
     pos_bias=(0.00, 0.40),

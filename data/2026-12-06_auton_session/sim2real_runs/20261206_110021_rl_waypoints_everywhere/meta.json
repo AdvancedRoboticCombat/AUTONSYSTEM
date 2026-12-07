@@ -1,0 +1,27 @@
+{
+  "name": "run",
+  "started": 1796583623.0122163,
+  "source": "robot",
+  "arena_ft": [
+    48.0,
+    48.0
+  ],
+  "maneuvers": [
+    {
+      "name": "policy",
+      "kind": "policy",
+      "params": "nemesis_policy_engine/config/saw_policy.yaml",
+      "checkpoint": "ppo_models/saw_v11_run1/SAW_latest.pt",
+      "note": "12-waypoint full-arena RL drive_scale=1.0"
+    }
+  ],
+  "mixer": {
+    "half_track_ft": 1.48,
+    "tread_k": 0.49033041909203523,
+    "v_max_ft": 15.5
+  },
+  "limits": {
+    "stale_s": 0.75,
+    "policy": true
+  }
+}

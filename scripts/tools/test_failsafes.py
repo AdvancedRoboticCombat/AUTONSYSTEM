@@ -861,6 +861,63 @@ class TieredDropoutAndConfigSyncTests(unittest.TestCase):
         clr, _, _ = nearest_wall(24.1, 8.0, keep_out=ko_pol, robot_radius_ft=1.917)
         self.assertGreater(clr, 0.0, f"Blue starting square overlapped keep_out (clr={clr:.2f} ft)")
 
+    def test_optical_flow_yaw_bridges_between_imu_without_double_counting(self):
+        import rclpy
+        from rclpy.clock import Clock, ClockType
+        from sensor_msgs.msg import Imu
+        from std_msgs.msg import Float32MultiArray
+        from nemesis_policy_engine.saw_policy import SawPolicyNode
+        from deploy import Arena
+
+        rclpy.init()
+        try:
+            node = SawPolicyNode.__new__(SawPolicyNode)
+            clock = Clock(clock_type=ClockType.ROS_TIME)
+            node.get_clock = lambda: clock
+            node.get_logger = lambda: SimpleNamespace(info=lambda *a, **k: None, warn=lambda *a, **k: None, error=lambda *a, **k: None)
+            node.arena = Arena(48.0, 48.0, units_ft=1.0, origin="corner", y_down=False)
+            node.gyro_sign = 1.0
+            node.yaw_source = "orientation"
+            node.use_flow_yaw = True
+            node._yaw_last = None
+            node._dyaw = 0.0
+            node._flow_dyaw_since_imu = 0.0
+            node._flow_omega = 0.0
+            node._flow_t = None
+            node._imu_stamp = None
+            node._imu_last_sig = None
+            node._imu_change_t = None
+            node._gyro = 0.0
+            node._imu_t = None
+
+            def mk_imu_yaw(yaw_rad):
+                m = Imu()
+                m.header.stamp = clock.now().to_msg()
+                m.orientation.w = math.cos(yaw_rad / 2.0)
+                m.orientation.z = math.sin(yaw_rad / 2.0)
+                return m
+
+            # Anchor IMU at yaw = 0.0 rad
+            node._on_imu(mk_imu_yaw(0.0))
+            self.assertAlmostEqual(node._dyaw, 0.0, places=6)
+
+            # 3 camera optical-flow steps between 10 Hz IMU packets (+0.05 rad each = +0.15 rad)
+            total_applied = 0.0
+            for _ in range(3):
+                node._on_flow_dyaw(Float32MultiArray(data=[0.05, 1.5, 0.033, 25.0]))
+                total_applied += node._dyaw
+                node._dyaw = 0.0
+            self.assertAlmostEqual(total_applied, 0.15, places=6)
+
+            # Real IMU arrives at true yaw = +0.18 rad -> residual must be EXACTLY +0.03 rad (total = +0.18, zero double-count!)
+            node._on_imu(mk_imu_yaw(0.18))
+            total_applied += node._dyaw
+            node._dyaw = 0.0
+            self.assertAlmostEqual(total_applied, 0.18, places=6)
+            self.assertAlmostEqual(node._flow_dyaw_since_imu, 0.0, places=6)
+        finally:
+            rclpy.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

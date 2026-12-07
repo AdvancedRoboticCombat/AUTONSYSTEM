@@ -1,0 +1,27 @@
+{
+  "video_frames": 61757,
+  "actual_video_fps": 93.48,
+  "nominal_video_fps": 95.97,
+  "max_video_wall_drift_ms": 17111.8,
+  "imu_packets_total": 5554,
+  "imu_packets_valid": 5550,
+  "imu_hz": 11.94,
+  "imu_source": "serial:ttyACM0",
+  "imu_clock_drift_ppm": null,
+  "synced_frames": 29730,
+  "sync_coverage_pct": 48.1,
+  "median_abs_sync_dt_ms": 14.33,
+  "max_sync_gap_s": 0.15,
+  "lever_arm_m": {
+    "x": 0.0762,
+    "y": -0.3302
+  },
+  "camera": {
+    "width": 2448,
+    "height": 1258,
+    "fps": 95.9693,
+    "dropped_frames": 0,
+    "orientation": "Rotate 180",
+    "exposure_us": 7048.0
+  }
+}

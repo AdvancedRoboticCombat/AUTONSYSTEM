@@ -26,6 +26,7 @@
     initial_heading: "opponent"
     yaw_source: "orientation"      # VERIFIED 2026-12-05: quat (+88.7 deg) == gyro (+89.2 deg), 0.5 deg diff
     gyro_sign: 1.0                 # VERIFIED 2026-12-05: 90 deg CCW turn -> +89.2 deg @ 22.1 Hz, 0 drops
+    use_flow_yaw: true             # Masked optical-flow yaw interpolation between 10-23 Hz IMU packets (zero drift; IMU snaps on arrival)
     stop_on_heading_mismatch: false  # false: warn + cap speed to 0.3 on repeated IMU-vs-vision mismatch; true: stop
 
     # ── Safety & SafetyShield ─────────────────────────────────────────────
@@ -42,9 +43,9 @@
     recovery_ramp_s: 0.40          # smooth authority ramp-in after recovering from any lost signal
     soft_margin_ft: 2.5            # geofence soft zone (past robot radius): linearly damps wall-inward thrust
     hard_margin_ft: 0.8            # geofence hard zone (past robot radius): clamps inward thrust / brakes
-    max_throttle: 0.4              # staged bring-up cap (raise gradually 0.4 -> 0.7 -> 1.0 after field checks)
-    max_turn: 0.6                  # staged turn-rate cap (raise gradually after verifying gyro_sign)
-    max_dcmd_per_s: 5.0            # tread slew-rate limit (units/s); bypassed on immediate safety stops
+    max_throttle: 0.85             # calibrated 2026-12-06 (override with max_throttle:=1.0 for 100%)
+    max_turn: 1.0                  # unlocked full turn authority (0.6 capped |turn| at 0.29 against 0.20 magnet stiction)
+    max_dcmd_per_s: 12.0           # matches measured human stick snap rate (12.3/s; cuts reversal lag by ~230 ms)
     keep_out: ["2,12,0,2", "14,16,0,2", "18,46,0,2", "2,10,2,4", "12,48,2,4", "2,46,4,6", "2,22,6,8", "34,48,6,8", "2,22,8,10", "36,48,8,14", "0,14,10,12", "0,4,12,14", "2,4,14,42", "36,46,14,26", "36,46,26,30", "34,48,30,34", "38,48,34,40", "34,48,40,42", "2,48,42,44", "2,18,44,46"]
 
     # ── Our robot (measure) ───────────────────────────────────────────────
@@ -53,8 +54,8 @@
     half_track_ft: 1.48      # centre to tread centreline (CAD)
     reach_ft: 0.8            # where the saw comes down, beyond the front edge (CAD: 1.67 ft ahead of centre)
     tip_ft: 0.6              # contact radius of the saw
-    latency_s: 0.110  # camera capture to robot motion (sensing + command delay; >= cmd_latency_s)
-    cmd_latency_s: 0.07      # command sent to robot motion
+    latency_s: 0.240         # measured 2026-12-06: camera capture + PPM + RF + VESC to motion (~210-328 ms)
+    cmd_latency_s: 0.180     # measured 2026-12-06: command sent -> Zorro PPM -> VESC motion start
     fire_s: 0.35             # full swing, back to front
     retract_s: 0.50          # full swing, front to back
     arm_drive_s: 0.0

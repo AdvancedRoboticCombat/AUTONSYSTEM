@@ -1,0 +1,17 @@
+{
+  "name": "robot",
+  "started": 1796582976.2924716,
+  "source": "robot",
+  "arena_ft": null,
+  "maneuvers": [],
+  "mixer": null,
+  "limits": null,
+  "ended": 1796582982.8941822,
+  "row_counts": {
+    "commands": 1,
+    "events": 1,
+    "position": 472,
+    "opponent": 0,
+    "imu": 2
+  }
+}

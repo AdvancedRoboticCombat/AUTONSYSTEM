@@ -1,0 +1,567 @@
+{
+  "run": "20261206_104930_robot",
+  "source": "robot",
+  "imu": false,
+  "analysed": "2026-12-06 10:49:44",
+  "numbers": {
+    "yaw": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "rad/s",
+      "direct": null,
+      "how": "",
+      "note": "needs a gyro: no IMU in this run, and the camera gives no heading while the robot turns on the spot"
+    },
+    "alpha": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "rad/s^2",
+      "direct": null,
+      "how": "",
+      "note": "needs a gyro: no IMU in this run, and the camera gives no heading while the robot turns on the spot"
+    },
+    "delay_imu": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "s",
+      "direct": null,
+      "how": "",
+      "note": "needs a gyro: no IMU in this run, and the camera gives no heading while the robot turns on the spot"
+    },
+    "spin_rates_direct": {
+      "ccw": {},
+      "cw": {}
+    },
+    "v_max": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "ft/s",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "reverse": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "deadband": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "tau": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "s",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "grip": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "ft/s^2",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "pull": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "delay_total": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "s",
+      "direct": null,
+      "how": "",
+      "note": "no throttle-only maneuvers in this run"
+    },
+    "speeds_direct": {
+      "fwd": {},
+      "rev": {}
+    },
+    "bleed": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "share",
+      "direct": null,
+      "how": "",
+      "note": "no arc maneuvers in this run"
+    },
+    "yaw_gain": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "rad/s per unit turn",
+      "direct": null,
+      "how": "",
+      "note": "no arcs in this run, and no IMU for the spins"
+    },
+    "act_lag": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "s",
+      "direct": null,
+      "how": "",
+      "note": "Only their sum is measured (delay_total): the position messages are stamped when they are sent, not when the frame was taken, and there is no IMU onset to time the command alone."
+    },
+    "obs_lag": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "s",
+      "direct": null,
+      "how": "",
+      "note": "Only their sum is measured (delay_total): the position messages are stamped when they are sent, not when the frame was taken, and there is no IMU onset to time the command alone."
+    },
+    "pos_noise": {
+      "value": 0.08969730000000165,
+      "sigma": 0.0034637288870590878,
+      "quality": "measured",
+      "real": 0.08969730000000165,
+      "real_sigma": 0.0034637288870590878,
+      "unit": "ft",
+      "direct": null,
+      "how": "scatter of 459 camera fixes while standing still (per axis)",
+      "note": ""
+    },
+    "dropout": {
+      "value": 0.16157493458179395,
+      "sigma": 0.01717958934232675,
+      "quality": "measured",
+      "real": 0.16157493458179395,
+      "real_sigma": 0.01717958934232675,
+      "unit": "share of frames",
+      "direct": null,
+      "how": "camera frames missing or coasting, at one frame per 12 ms",
+      "note": ""
+    },
+    "camera_period": {
+      "value": 0.011694908142089844,
+      "sigma": null,
+      "quality": "measured",
+      "real": 0.011694908142089844,
+      "real_sigma": null,
+      "unit": "s",
+      "direct": null,
+      "how": "median time between position messages",
+      "note": ""
+    },
+    "gyro_noise": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "rad/s",
+      "direct": null,
+      "how": "",
+      "note": "no IMU in this run"
+    },
+    "hdg_noise": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "rad",
+      "direct": null,
+      "how": "",
+      "note": "no IMU in this run"
+    },
+    "accel_noise": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "",
+      "direct": null,
+      "how": "",
+      "note": "no IMU in this run"
+    },
+    "side_slip": {
+      "value": null,
+      "sigma": null,
+      "quality": "not measured",
+      "real": null,
+      "real_sigma": null,
+      "unit": "rad",
+      "direct": null,
+      "how": "",
+      "note": "Needs a heading that does not come from the path itself."
+    }
+  },
+  "plant": {
+    "v_max": 1.2650000000000001,
+    "reverse": 0.875,
+    "grip": 0.725,
+    "tau": 0.21500000000000002,
+    "deadband": 0.04,
+    "yaw": 0.8250000000000001,
+    "yaw_gain": 0.95,
+    "alpha": 1.15,
+    "bleed": 0.275,
+    "pull": 0.0,
+    "half_track_ft": 1.48
+  },
+  "delays": {
+    "d_cam": 0.155,
+    "d_imu": 0.06999999999999999
+  },
+  "linear_dynamics": null,
+  "alignment": {
+    "gyro_sign_recommended": 1.0,
+    "gyro_sign_status": "NOT_TESTED",
+    "gyro_votes": "0/0",
+    "gyro_quat_consistent": null,
+    "y_down_recommended": false,
+    "y_down_status": "NOT_TESTED",
+    "cam_arc_votes": "0/0",
+    "cam_vs_imu_votes": "0/0",
+    "treads_swapped_suspect": false,
+    "accel_z_median_mps2": null,
+    "diagnosis": "No turning maneuvers available to verify sign/frame alignment."
+  },
+  "saw_policy_patch": {
+    "half_track_ft": 1.48,
+    "latency_s": 0.15,
+    "cmd_latency_s": 0.07,
+    "gyro_sign": 1.0,
+    "y_down": false
+  },
+  "simulator": {
+    "v_max": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 1.2650000000000001,
+      "trains_over": [
+        1.1,
+        1.43
+      ],
+      "inside": null,
+      "suggest": [
+        1.1,
+        1.43
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "reverse": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.875,
+      "trains_over": [
+        0.75,
+        1.0
+      ],
+      "inside": null,
+      "suggest": [
+        0.75,
+        1.0
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "grip": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.725,
+      "trains_over": [
+        0.3,
+        1.15
+      ],
+      "inside": null,
+      "suggest": [
+        0.3,
+        1.15
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "tau": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.21500000000000002,
+      "trains_over": [
+        0.03,
+        0.4
+      ],
+      "inside": null,
+      "suggest": [
+        0.03,
+        0.4
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "deadband": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.04,
+      "trains_over": [
+        0.0,
+        0.08
+      ],
+      "inside": null,
+      "suggest": [
+        0.0,
+        0.08
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "yaw": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.8250000000000001,
+      "trains_over": [
+        0.55,
+        1.1
+      ],
+      "inside": null,
+      "suggest": [
+        0.55,
+        1.1
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "yaw_gain": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.95,
+      "trains_over": [
+        0.75,
+        1.15
+      ],
+      "inside": null,
+      "suggest": [
+        0.75,
+        1.15
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "alpha": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 1.15,
+      "trains_over": [
+        0.3,
+        2.0
+      ],
+      "inside": null,
+      "suggest": [
+        0.3,
+        2.0
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "bleed": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.275,
+      "trains_over": [
+        0.05,
+        0.5
+      ],
+      "inside": null,
+      "suggest": [
+        0.05,
+        0.5
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "pull": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.0,
+      "trains_over": [
+        -0.08,
+        0.08
+      ],
+      "inside": null,
+      "suggest": [
+        -0.08,
+        0.08
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "act_lag": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.06999999999999999,
+      "trains_over": [
+        0.02,
+        0.12
+      ],
+      "inside": null,
+      "suggest": [
+        0.02,
+        0.12
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "obs_lag": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.085,
+      "trains_over": [
+        0.03,
+        0.14
+      ],
+      "inside": null,
+      "suggest": [
+        0.03,
+        0.14
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "pos_noise": {
+      "measured": 0.08969730000000165,
+      "sigma": 0.0034637288870590878,
+      "quality": "measured",
+      "nominal": 0.19,
+      "trains_over": [
+        0.03,
+        0.35
+      ],
+      "inside": true,
+      "suggest": [
+        0.04,
+        0.14
+      ],
+      "verdict": "inside"
+    },
+    "hdg_noise": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.0325,
+      "trains_over": [
+        0.005,
+        0.06
+      ],
+      "inside": null,
+      "suggest": [
+        0.005,
+        0.06
+      ],
+      "verdict": "not measured: keep the range"
+    },
+    "dropout": {
+      "measured": 0.16157493458179395,
+      "sigma": 0.01717958934232675,
+      "quality": "measured",
+      "nominal": 0.04,
+      "trains_over": [
+        0.0,
+        0.08
+      ],
+      "inside": false,
+      "suggest": [
+        0.11,
+        0.213
+      ],
+      "verdict": "ABOVE the range"
+    },
+    "act_lag + obs_lag": {
+      "measured": null,
+      "sigma": null,
+      "quality": "not measured",
+      "nominal": 0.155,
+      "trains_over": [
+        0.05,
+        0.26
+      ],
+      "inside": null,
+      "suggest": [
+        0.05,
+        0.26
+      ],
+      "verdict": "not measured: keep the range"
+    }
+  },
+  "replay": {
+    "overall": {
+      "fit_typical_ft": 0.23279596216429596,
+      "fit_worst_ft": 0.6016880337849514,
+      "nominal_typical_ft": 0.23279596216429596,
+      "nominal_worst_ft": 0.6016880337849514
+    },
+    "per_maneuver": [
+      {
+        "maneuver": "drive",
+        "kind": "still",
+        "seconds": 6.4,
+        "travel_ft": 0.6,
+        "fit_typical_ft": 0.23279596216429593,
+        "fit_worst_ft": 0.6016880337849514,
+        "nominal_typical_ft": 0.23279596216429593,
+        "nominal_worst_ft": 0.6016880337849514,
+        "fit_heading_worst_rad": null,
+        "nominal_heading_worst_rad": null
+      }
+    ]
+  },
+  "warnings": [],
+  "truth": null
+}

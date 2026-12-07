@@ -1,0 +1,332 @@
+{
+  "run": "20261206_105713_robot",
+  "source": "robot",
+  "imu": true,
+  "imu_hz": 20.1,
+  "camera_hz": 86.2,
+  "maneuvers_count": 5,
+  "maneuver_kinds": {
+    "still": 0,
+    "throttle": 0,
+    "spin": 0,
+    "arc": 0,
+    "free": 5
+  },
+  "linear_speed": {
+    "v_max_fts": null,
+    "v_max_mps": null,
+    "v_max_ratio": null,
+    "v_max_sigma_fts": null,
+    "v_max_quality": "not measured",
+    "reverse_ratio": null,
+    "reverse_max_fts": null,
+    "reverse_max_mps": null,
+    "deadband": null,
+    "per_level_fwd_fts": {},
+    "per_level_fwd_mps": {},
+    "per_level_rev_fts": {},
+    "per_level_rev_mps": {}
+  },
+  "linear_acceleration": {
+    "a_max_model_fts2": null,
+    "a_max_model_mps2": null,
+    "a_max_model_g": null,
+    "obs_top_throttle": null,
+    "a_max_cam_fts2": null,
+    "a_max_cam_mps2": null,
+    "a_max_imu_fts2": null,
+    "a_max_imu_mps2": null,
+    "imu_cam_accel_ratio": null,
+    "tau_s": null,
+    "tau_sigma_s": null,
+    "t_rise_90_model_s": null,
+    "t_rise_90_cam_s": null,
+    "a_brake_model_fts2": null,
+    "a_brake_cam_fts2": null,
+    "a_brake_cam_mps2": null,
+    "a_brake_imu_fts2": null,
+    "grip_fts2": null,
+    "grip_g": null,
+    "grip_quality": "not measured",
+    "per_step": []
+  },
+  "turn_rate": {
+    "yaw_rate_max_rps": null,
+    "yaw_rate_max_dps": null,
+    "yaw_gain_ratio": null,
+    "yaw_gain_quality": "not measured",
+    "yaw_cap_rps": null,
+    "yaw_cap_dps": null,
+    "yaw_cap_quality": "not measured",
+    "alpha_rps2": null,
+    "alpha_dps2": null,
+    "alpha_ratio": null,
+    "alpha_quality": "not measured",
+    "left_right_asymmetry_pct": null,
+    "per_level_ccw_rps": {},
+    "per_level_ccw_dps": {},
+    "per_level_cw_rps": {},
+    "per_level_cw_dps": {}
+  },
+  "latency": {
+    "act_lag_s": null,
+    "act_lag_quality": "not measured",
+    "obs_lag_s": null,
+    "obs_lag_quality": "not measured",
+    "total_lag_s": null,
+    "total_lag_quality": "not measured",
+    "lag_plus_tau_s": null,
+    "imu_acc_act_lag_s": null
+  },
+  "coupling": {
+    "pull_rps": null,
+    "pull_ratio": null,
+    "bleed_ratio": null,
+    "grip_ratio": null,
+    "side_slip_rad": null,
+    "side_slip_deg": null
+  },
+  "alignment_checks": {
+    "gyro_sign_recommended": 1.0,
+    "gyro_sign_status": "NOT_TESTED",
+    "gyro_votes": "0/0",
+    "gyro_quat_consistent": null,
+    "y_down_recommended": false,
+    "y_down_status": "NOT_TESTED",
+    "cam_arc_votes": "0/0",
+    "cam_vs_imu_votes": "0/0",
+    "treads_swapped_suspect": false,
+    "accel_z_median_mps2": 0.0039,
+    "diagnosis": "No turning maneuvers available to verify sign/frame alignment."
+  },
+  "training_range_check": {
+    "outside_params": [
+      "dropout"
+    ],
+    "all_inside": false,
+    "parameters": {
+      "v_max": {
+        "measured": null,
+        "trains_over": [
+          1.1,
+          1.43
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          1.1,
+          1.43
+        ]
+      },
+      "reverse": {
+        "measured": null,
+        "trains_over": [
+          0.75,
+          1.0
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.75,
+          1.0
+        ]
+      },
+      "grip": {
+        "measured": null,
+        "trains_over": [
+          0.3,
+          1.15
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.3,
+          1.15
+        ]
+      },
+      "tau": {
+        "measured": null,
+        "trains_over": [
+          0.03,
+          0.4
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.03,
+          0.4
+        ]
+      },
+      "deadband": {
+        "measured": null,
+        "trains_over": [
+          0.0,
+          0.08
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.0,
+          0.08
+        ]
+      },
+      "yaw": {
+        "measured": null,
+        "trains_over": [
+          0.55,
+          1.1
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.55,
+          1.1
+        ]
+      },
+      "yaw_gain": {
+        "measured": null,
+        "trains_over": [
+          0.75,
+          1.15
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.75,
+          1.15
+        ]
+      },
+      "alpha": {
+        "measured": null,
+        "trains_over": [
+          0.3,
+          2.0
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.3,
+          2.0
+        ]
+      },
+      "bleed": {
+        "measured": null,
+        "trains_over": [
+          0.05,
+          0.5
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.05,
+          0.5
+        ]
+      },
+      "pull": {
+        "measured": null,
+        "trains_over": [
+          -0.08,
+          0.08
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          -0.08,
+          0.08
+        ]
+      },
+      "act_lag": {
+        "measured": null,
+        "trains_over": [
+          0.02,
+          0.12
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.02,
+          0.12
+        ]
+      },
+      "obs_lag": {
+        "measured": null,
+        "trains_over": [
+          0.03,
+          0.14
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.03,
+          0.14
+        ]
+      },
+      "pos_noise": {
+        "measured": null,
+        "trains_over": [
+          0.03,
+          0.35
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.03,
+          0.35
+        ]
+      },
+      "hdg_noise": {
+        "measured": null,
+        "trains_over": [
+          0.005,
+          0.06
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.005,
+          0.06
+        ]
+      },
+      "dropout": {
+        "measured": 0.15390344601556671,
+        "trains_over": [
+          0.0,
+          0.08
+        ],
+        "inside": false,
+        "verdict": "ABOVE the range",
+        "suggest": [
+          0.121,
+          0.187
+        ]
+      },
+      "act_lag + obs_lag": {
+        "measured": null,
+        "trains_over": [
+          0.05,
+          0.26
+        ],
+        "inside": null,
+        "verdict": "not measured: keep the range",
+        "suggest": [
+          0.05,
+          0.26
+        ]
+      }
+    }
+  },
+  "saw_policy_patch": {
+    "half_track_ft": 1.48,
+    "latency_s": 0.15,
+    "cmd_latency_s": 0.07,
+    "gyro_sign": 1.0,
+    "y_down": false
+  },
+  "replay_overall": {
+    "fit_typical_ft": 0.12899060745284158,
+    "fit_worst_ft": 4.586067590023455,
+    "nominal_typical_ft": 0.12899060745284158,
+    "nominal_worst_ft": 4.586067590023455
+  },
+  "warnings": []
+}

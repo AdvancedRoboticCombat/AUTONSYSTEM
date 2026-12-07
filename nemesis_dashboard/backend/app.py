@@ -96,6 +96,9 @@ class NullRos:
     def publish_centroid(self, robot, cx, cy, coasting=False):
         pass
 
+    def publish_flow_dyaw(self, dyaw_rad, omega_rps, dt_s, inliers):
+        pass
+
     def publish_image(self, frame):
         pass
 

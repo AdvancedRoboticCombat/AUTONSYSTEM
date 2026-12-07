@@ -643,7 +643,7 @@ def main():
     ap.add_argument("--drive-scale", type=float, default=0.3,
                     help="throttle / tread speed cap 0..1 (safe default 0.3 for real floor tests)")
     ap.add_argument("--max-turn", type=float, default=None,
-                    help="--mode rl only: SafetyShield max_turn cap 0..1 (default: min(0.6, 1.5 * drive-scale))")
+                    help="--mode rl only: SafetyShield max_turn cap 0..1 (default: min(1.0, 1.5 * drive-scale))")
     ap.add_argument("--floor", type=parse_floor, default=(48.0, 48.0), metavar="WxH",
                     help="test floor size WxH in ft (default 48x48)")
     ap.add_argument("--pattern", choices=("static", "orbit", "patrol", "waypoints"), default="static",
@@ -800,7 +800,7 @@ def main():
             max_turn = (
                 _clamp(float(args.max_turn), 0.05, 1.0)
                 if args.max_turn is not None
-                else min(0.6, max(args.drive_scale, args.drive_scale * 1.5))
+                else min(1.0, max(args.drive_scale, args.drive_scale * 1.5))
             )
             ros_cmd = [
                 "ros2", "run", "nemesis_policy_engine", "saw_policy_node",

@@ -26,9 +26,10 @@ class NemesisNode(Node):
         super().__init__("nemesis_backend_node")
         self.app = app
 
-        # --- CENTROID PUBLISHERS (from video processing) ---
+        # --- CENTROID & OPTICAL-FLOW YAW PUBLISHERS (from video processing) ---
         self.nem_centroid_pub = self.create_publisher(PointStamped, "/nemesis/centroid", 10)
         self.opp_centroid_pub = self.create_publisher(PointStamped, "/opponent/centroid", 10)
+        self.nem_flow_pub = self.create_publisher(Float32MultiArray, "/nemesis/flow_dyaw", 10)
         self.nem_override_pub = self.create_publisher(Bool, "/nemesis/override", 10)
 
         # --- IMAGE PUBLISHER (raw BGR frames for pose tracker) ---
@@ -79,6 +80,12 @@ class NemesisNode(Node):
         msg.point.y = float(cy)
         msg.point.z = 1.0 if coasting else 0.0
         pub.publish(msg)
+
+    def publish_flow_dyaw(self, dyaw_rad: float, omega_rps: float, dt_s: float, inliers: int):
+        """Inter-frame masked optical-flow rotation [dyaw_rad, omega_rps, dt_s, inliers] in arena frame."""
+        msg = Float32MultiArray()
+        msg.data = [float(dyaw_rad), float(omega_rps), float(dt_s), float(inliers)]
+        self.nem_flow_pub.publish(msg)
 
     # --- Raw image publishing (called from the capture loop) ---
     def publish_image(self, frame):
@@ -239,6 +246,10 @@ class RosBridge:
             return
         pub = self.node.nem_centroid_pub if robot == "nemesis" else self.node.opp_centroid_pub
         self.node.publish_centroid(pub, cx, cy, coasting)
+
+    def publish_flow_dyaw(self, dyaw_rad: float, omega_rps: float, dt_s: float, inliers: int):
+        if rclpy.ok():
+            self.node.publish_flow_dyaw(dyaw_rad, omega_rps, dt_s, inliers)
 
     def publish_image(self, frame):
         if rclpy.ok():

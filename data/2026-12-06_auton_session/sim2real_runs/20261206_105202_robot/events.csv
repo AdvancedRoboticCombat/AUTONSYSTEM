@@ -1,0 +1,9 @@
+t,event,maneuver,detail
+1796583127.064930,override_off,,the switch as first heard
+1796583134.196363,waiting,still,waiting for /nemesis/override (is the dashboard running?)
+1796583135.246288,waiting,still,waiting for the robot to stand still: not a full second of position fixes yet
+1796583138.966339,maneuver_start,still,"nothing for 2.01 s; 2.01 s in all; from (20.4, 23.8), heading +180 deg"
+1796583140.976303,maneuver_end,still,
+1796583144.008442,maneuver_start,step_fwd_0.3,"throttle +0.30 for 0.63 s; 2.64 s in all; from (20.2, 23.8), heading +180 deg"
+1796583146.646591,maneuver_end,step_fwd_0.3,
+1796583149.196480,waiting,step_rev_0.3,/nemesis/imu is 1.0 s old (limit 1 s; telemetry lost?)

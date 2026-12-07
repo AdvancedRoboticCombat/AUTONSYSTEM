@@ -285,6 +285,7 @@ def run_ppm_output(argv=None):
         channels=1,
         dtype="float32",
         blocksize=BLOCKSIZE,
+        latency="low",
         callback=audio_callback,
     )
     stream.start()

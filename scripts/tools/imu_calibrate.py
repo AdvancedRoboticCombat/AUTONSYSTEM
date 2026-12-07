@@ -272,6 +272,14 @@ class SerialImuSource:
                 if not _is_finite_sample(sample):
                     stats.non_finite_packets += 1
                     continue
+                qnorm = math.sqrt(sample.qw ** 2 + sample.qx ** 2 + sample.qy ** 2 + sample.qz ** 2)
+                if (
+                    not (0.85 <= qnorm <= 1.15)
+                    or max(abs(sample.gx), abs(sample.gy), abs(sample.gz)) > 40.0
+                    or max(abs(sample.ax), abs(sample.ay), abs(sample.az)) > 250.0
+                ):
+                    stats.payload_errors += 1
+                    continue
                 stats.samples.append(sample)
                 if on_sample is not None:
                     on_sample(sample, len(stats.samples))

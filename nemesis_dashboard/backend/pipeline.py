@@ -20,6 +20,7 @@ import numpy as np
 
 from utils.geometry import adjust_center
 from vision.base import Detection, suppress_nemesis_overlaps
+from vision.flow_yaw import MaskOpticalFlowYaw
 
 from .config import STATUS_PRINT_S
 from .tracker import DualTracker, TrackDetection
@@ -504,6 +505,7 @@ def vision_loop(app: "Dashboard"):
         units=getattr(cfg, "arena_units", "ft"),
         arena_bounds=_extract_arena_bounds(app.homography),
     )
+    flow_yaw = MaskOpticalFlowYaw()
     last_homography = app.homography
     last_fight_run = getattr(app, "fight_run", 0)
     last_tracker_epoch = getattr(app, "tracker_epoch", 0)
@@ -536,6 +538,7 @@ def vision_loop(app: "Dashboard"):
         cur_tracker_epoch = getattr(app, "tracker_epoch", 0)
         if homography is not last_homography or fight_run != last_fight_run or cur_tracker_epoch != last_tracker_epoch:
             tracker.reset()
+            flow_yaw.reset()
             tracker.set_arena_bounds(_extract_arena_bounds(homography))
             last_homography = homography
             last_fight_run = fight_run
@@ -547,6 +550,7 @@ def vision_loop(app: "Dashboard"):
         if cur_swap_epoch != last_swap_epoch:
             if (cur_swap_epoch - last_swap_epoch) % 2 == 1:
                 tracker.swap_tracks()
+                flow_yaw.reset()
                 log.info("🔀 Tracker tracks swapped (epoch %d)", cur_swap_epoch)
             last_swap_epoch = cur_swap_epoch
 
@@ -587,9 +591,15 @@ def vision_loop(app: "Dashboard"):
         nem_seen = result["nem_seen"]
         opp_seen = result["opp_seen"]
 
-        # The robot first: centroids to ROS before anything for the page
+        # The robot first: centroids + masked optical-flow dyaw to ROS before anything for the page
         if nem_h is not None:
             app.ros.publish_centroid("nemesis", nem_h[0], nem_h[1], coasting=not nem_seen)
+        if nem_seen and nem_seg is not None and has_homography:
+            fl = flow_yaw.update(frame, nem_seg, homography, frame_ts)
+            if fl.valid:
+                app.ros.publish_flow_dyaw(fl.dyaw_rad, fl.omega_rps, fl.dt_s, fl.inliers)
+        else:
+            flow_yaw.reset()
         if opp_h is not None:
             app.ros.publish_centroid("opponent", opp_h[0], opp_h[1], coasting=not opp_seen)
 
