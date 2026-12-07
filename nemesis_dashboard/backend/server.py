@@ -4,8 +4,9 @@
     GET /...    the built page, from nemesis_dashboard/dist/
 
 Server -> page:
-    text    {"type": "state", "data": {...}}    dashboard numbers: on connect, then at most
-                                                STATE_HZ times a second, only when changed
+    text    {"type": "state", "data": {...}}    dashboard numbers (src/types/dashboard.ts): on
+                                                connect, then at most STATE_HZ times a second,
+                                                only when changed
     text    {"type": "vision", ...}             robot positions and outlines (newest only)
     text    {"type": "arc", "points": [...]}    the policy's predicted path (newest only)
     binary  one JPEG camera frame               only while the page holds the credit
@@ -261,12 +262,12 @@ class WebServer:
             self.frame_wanted.clear()
 
     async def _tick(self):
-        """Dashboard state at STATE_HZ, the silent-component watchdog, and
+        """Dashboard state (and the numbers derived for it) at STATE_HZ, and
         credits for pages that never answered."""
         while True:
             await asyncio.sleep(1.0 / STATE_HZ)
             try:
-                self.app.state.refresh_alerts(time.time())
+                self.app.refresh()
                 self._push_state()
                 now = time.monotonic()
                 stuck = [p for p in self.pages if not p.credit and now - p.frame_given_at > CREDIT_TIMEOUT_S]

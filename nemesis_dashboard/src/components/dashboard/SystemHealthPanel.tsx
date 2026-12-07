@@ -1,204 +1,108 @@
-import { Activity, AlertTriangle } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { DashboardPanel } from './DashboardPanel';
-import type {
-  ControlTelemetry,
-  HealthSummary,
-  IMUData,
-  SystemHealth,
-} from '@/types/dashboard';
+import { Meter, Row, Section, Stat } from './Readouts';
+import { DashboardState, Fix } from '@/types/dashboard';
+import { age, DASH, num } from '@/lib/format';
+import { demo, link } from '@/lib/link';
 
 interface SystemHealthPanelProps {
-  data: SystemHealth;
-  health?: HealthSummary;
-  imu?: IMUData;
-  control?: ControlTelemetry;
-  wsConnected?: boolean;
-  hasLiveHomog?: boolean;
+  data: DashboardState;
+  connected: boolean;
+  /** only camera, vision and latency (the main page) */
+  compact?: boolean;
+  className?: string;
 }
 
-type NodeTone = 'ok' | 'warn' | 'idle' | 'err';
-
-interface ReadinessItem {
-  label: string;
-  detail: string;
-  tone: NodeTone;
+function useClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return now.toLocaleTimeString('en-GB');
 }
 
-const DOT_STYLE: Record<NodeTone, string> = {
-  ok: 'bg-emerald-400',
-  warn: 'bg-amber-400',
-  idle: 'bg-slate-600',
-  err: 'bg-red-500',
-};
+/** Frames that reached this page in the last second. */
+function useStreamFps() {
+  const [fps, setFps] = useState<number | null>(null);
+  useEffect(() => {
+    let frames = 0;
+    let seen = false;
+    const off = link.on('frame', () => {
+      frames += 1;
+      seen = true;
+    });
+    const id = setInterval(() => {
+      if (seen) setFps(frames);
+      frames = 0;
+    }, 1000);
+    return () => {
+      off();
+      clearInterval(id);
+    };
+  }, []);
+  return fps;
+}
 
-const TEXT_STYLE: Record<NodeTone, string> = {
-  ok: 'text-emerald-300',
-  warn: 'text-amber-300',
-  idle: 'text-slate-500',
-  err: 'text-red-400',
-};
+function Confidence({ label, percent, tone }: { label: string; percent: number; tone: 'gold' | 'red' }) {
+  return (
+    <div className="flex flex-col gap-[3px]">
+      <Row label={label} value={percent > 0 ? `${percent.toFixed(0)}%` : DASH} />
+      <Meter percent={percent} tone={tone} />
+    </div>
+  );
+}
 
-export function SystemHealthPanel({
-  data,
-  health,
-  imu,
-  control,
-  wsConnected = false,
-  hasLiveHomog = false,
-}: SystemHealthPanelProps) {
+function fixText(fix: Fix) {
+  return fix.state === 'none' ? DASH : `${age(fix.ageMs)} · ${fix.state}`;
+}
+
+function FixRow({ label, fix }: { label: string; fix: Fix }) {
+  return <Row label={label} value={fixText(fix)} tone={fix.state === 'lost' || fix.state === 'stale' ? 'alarm' : undefined} />;
+}
+
+export function SystemHealthPanel({ data, connected, compact, className }: SystemHealthPanelProps) {
+  const clock = useClock();
+  const streamFps = useStreamFps();
   const v = data.vision;
-  const captureFps = v.captureFps ?? 0;
-  const visionFps = v.fps ?? 0;
-  const latencyMs = v.latencyMs ?? 0;
-  const nemConf = Math.max(0, Math.min(100, v.nemConfidence ?? 0));
-  const oppConf = Math.max(0, Math.min(100, v.oppConfidence ?? 0));
-
-  const homogLocked = hasLiveHomog || !!health?.homographyReady;
-  const homogClicks = health?.homographyClicks ?? 0;
-  const homogNeeded = health?.homographyNeeded || 4;
-  const keepOutCount = health?.keepOutCount ?? health?.keepOut?.length ?? 0;
-  const frameSizeMismatch = health?.frameSizeMismatch ?? null;
-
-  const imuStatus = imu?.status ?? health?.imuStatus ?? 'offline';
-  const ctrlStatus = control?.status ?? health?.controlStatus ?? 'offline';
-  const rosConnected = !!health?.rosConnected;
-
-  const nodes: ReadinessItem[] = [
-    {
-      label: 'Camera',
-      detail: captureFps > 0 ? `${captureFps.toFixed(0)} fps` : 'Standby',
-      tone: captureFps > 0 ? (health?.fightVideoActive ? 'warn' : 'ok') : 'idle',
-    },
-    {
-      label: 'Vision',
-      detail:
-        visionFps > 0
-          ? `${visionFps.toFixed(0)} fps · ${latencyMs.toFixed(0)}ms`
-          : (health?.visionMethod ?? 'none').toUpperCase(),
-      tone: visionFps > 0 ? 'ok' : 'idle',
-    },
-    {
-      label: 'Homography',
-      detail: frameSizeMismatch
-        ? 'Size Mismatch'
-        : homogLocked
-          ? keepOutCount > 0
-            ? `Locked · ${keepOutCount}W`
-            : 'Locked'
-          : homogClicks > 0
-            ? `Cal ${homogClicks}/${homogNeeded}`
-            : 'Uncal',
-      tone: frameSizeMismatch ? 'warn' : homogLocked ? 'ok' : homogClicks > 0 ? 'warn' : 'idle',
-    },
-    {
-      label: 'IMU Link',
-      detail:
-        imuStatus === 'live'
-          ? `${(imu?.hz ?? 0).toFixed(0)} Hz`
-          : imuStatus === 'stale'
-            ? `Stale ${(imu?.ageSec ?? 0).toFixed(1)}s`
-            : 'Offline',
-      tone: imuStatus === 'live' ? 'ok' : imuStatus === 'stale' ? 'warn' : 'idle',
-    },
-    {
-      label: 'ROS Bridge',
-      detail: rosConnected ? 'Online' : 'No ROS',
-      tone: rosConnected ? 'ok' : 'idle',
-    },
-    {
-      label: 'Control Out',
-      detail:
-        ctrlStatus === 'live'
-          ? `${control?.source === 'manual' ? 'RC' : 'Policy'} ${(control?.hz ?? 0).toFixed(0)}Hz`
-          : ctrlStatus === 'stale'
-            ? 'Failsafe'
-            : !wsConnected
-              ? 'No Link'
-              : 'Idle',
-      tone:
-        ctrlStatus === 'live'
-          ? control?.source === 'manual'
-            ? 'warn'
-            : 'ok'
-          : !wsConnected
-            ? 'err'
-            : ctrlStatus === 'stale'
-              ? 'warn'
-              : 'idle',
-    },
-  ];
-
-  const readyCount = nodes.filter((n) => n.tone === 'ok').length;
-
   return (
     <DashboardPanel
-      title="System Readiness"
-      icon={<Activity className="w-3.5 h-3.5 text-slate-400" />}
+      tag="02"
+      title="System Health"
+      className={className}
       aside={
-        <span className="pit-num text-[10px] font-semibold text-slate-400">
-          {readyCount}/{nodes.length} ACTIVE
-        </span>
+        <>
+          <span className={demo ? 'demo-flag' : connected ? undefined : 'alarm'}>
+            {demo ? 'Demo data' : connected ? 'Link up' : 'No link'}
+          </span>{' '}
+          · {clock}
+        </>
       }
-      bodyClassName="p-2.5 flex flex-col gap-2 justify-between"
     >
-      {/* 6-node subsystem matrix */}
-      <div className="grid grid-cols-3 gap-1.5">
-        {nodes.map((node) => (
-          <div
-            key={node.label}
-            className="pit-well px-2 py-1.5 flex flex-col gap-0.5 min-w-0"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${DOT_STYLE[node.tone]}`} />
-              <span className="pit-label !text-[9px] truncate">{node.label}</span>
+      <div className="flex flex-col gap-[10px]">
+        <div className="flex gap-2">
+          <Stat label="Camera" value={num(v.captureFps)} unit="fps" />
+          <Stat label="Vision" value={num(v.fps)} unit="fps" />
+          <Stat label="Latency" value={num(v.latencyMs)} unit="ms" hint="Frame grabbed to positions published" />
+        </div>
+        {!compact && (
+          <>
+            <div className="flex gap-2">
+              <Stat label="Stream" value={connected ? num(streamFps) : DASH} unit="fps" hint="Frames reaching this page" />
+              <Stat label="Infer" value={num(v.inferMs, 1)} unit="ms" hint="Time in the detector" />
+              {/* Needs each frame to carry its grab time; not measured yet */}
+              <Stat label="Grab→paint" value={DASH} unit="ms" hint="Not measured yet" />
             </div>
-            <span className={`pit-num text-[10.5px] font-medium truncate ${TEXT_STYLE[node.tone]}`}>
-              {node.detail}
-            </span>
-          </div>
-        ))}
-      </div>
 
-      {/* Frame-size mismatch warning banner */}
-      {frameSizeMismatch && (
-        <div
-          className="flex items-center gap-1.5 rounded-md bg-amber-950/60 border border-amber-400/45 px-2 py-1 text-[10px] text-amber-200"
-          title={frameSizeMismatch.message}
-        >
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-          <span className="pit-num truncate">
-            Frame {frameSizeMismatch.actual[0]}×{frameSizeMismatch.actual[1]} ≠ Map {frameSizeMismatch.expected[0]}×{frameSizeMismatch.expected[1]} (remap or fix ROI)
-          </span>
-        </div>
-      )}
+            <Section small title="Detection confidence" />
+            <Confidence label="Nemesis" percent={v.nemConfidence} tone="gold" />
+            <Confidence label="Opponent" percent={v.oppConfidence} tone="red" />
 
-      {/* Real vision confidence strip */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="flex items-center gap-2">
-          <span className="pit-label !text-[9px] text-amber-400/90 w-10">Nem</span>
-          <div className="flex-1 h-1.5 rounded-full bg-[#07090E] border border-white/[0.06] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-amber-400 transition-[width] duration-150"
-              style={{ width: `${nemConf}%` }}
-            />
-          </div>
-          <span className="pit-num text-[10px] text-slate-300 w-7 text-right">
-            {nemConf > 0 ? `${nemConf.toFixed(0)}%` : '--'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span className="pit-label !text-[9px] text-sky-400/90 w-10">Opp</span>
-          <div className="flex-1 h-1.5 rounded-full bg-[#07090E] border border-white/[0.06] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-sky-400 transition-[width] duration-150"
-              style={{ width: `${oppConf}%` }}
-            />
-          </div>
-          <span className="pit-num text-[10px] text-slate-300 w-7 text-right">
-            {oppConf > 0 ? `${oppConf.toFixed(0)}%` : '--'}
-          </span>
-        </div>
+            <Section small title="Fix age" />
+            <FixRow label="Nemesis" fix={data.fixes.nemesis} />
+            <FixRow label="Opponent" fix={data.fixes.opponent} />
+          </>
+        )}
       </div>
     </DashboardPanel>
   );

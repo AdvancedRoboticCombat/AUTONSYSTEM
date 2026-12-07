@@ -10,17 +10,6 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .config import WATCHDOG_TIMEOUT
-
-MOTOR_ALERT_KEYS = (
-    "weapon_motor", "weapon_esc",
-    "arm_motor", "arm_esc",
-    "leftWheel_motor", "leftWheel_esc",
-    "rightWheel_motor", "rightWheel_esc",
-)
-
-IMU_LIVE_S = 0.5
-IMU_OFFLINE_S = 3.0
 CONTROL_LIVE_S = 0.5
 CONTROL_OFFLINE_S = 3.0
 MOTORS_LIVE_S = 1.0
@@ -53,7 +42,6 @@ def _compute_hz(timestamps: deque, now: float, cutoff: float) -> float:
         return 0.0
     return round((n - 1) / span, 1)
 
-
 class FrameStore:
     """The newest frame. Readers sleep until a newer one arrives instead of polling."""
 
@@ -74,6 +62,11 @@ class FrameStore:
         with self._changed:
             return self._frame, self._ts, self._seq
 
+    def age(self, now: float) -> Optional[float]:
+        """Seconds since the newest frame was grabbed (None: there is none yet)."""
+        with self._changed:
+            return None if self._frame is None else now - self._ts
+
     def wait_newer(self, seq: int, timeout: float) -> Tuple[Optional[np.ndarray], float, int]:
         """The frame after number seq, as soon as it exists. (None, 0.0, seq) if
         none came within timeout seconds."""
@@ -86,27 +79,26 @@ class FrameStore:
 
 
 class DashboardState:
-    """The numbers the page shows. Any thread may update them; the web server
-    sends them on when something changed."""
+    """The numbers the page shows (the shape is src/types/dashboard.ts). Any
+    thread may update them; the web server sends them on when something changed.
+    None means "not known": the page shows a dash.
+
+    The sections after "vision" are filled by Dashboard.refresh() from
+    derived.py before the first page can connect."""
 
     def __init__(self, override: bool):
         self._lock = threading.Lock()
         self._dirty = True
-        # Last time each robot component was heard from on ROS (0 = never)
-        self._last_heard = {key: 0.0 for key in MOTOR_ALERT_KEYS}
-        self._last_imu_t = 0.0
         self._last_motors_t = 0.0
         self._last_control_t = 0.0
-        self._imu_times: deque = deque(maxlen=60)
         self._motors_times: deque = deque(maxlen=60)
         self._control_times: deque = deque(maxlen=60)
-        self._imu_packets = 0
 
         self._data = {
-            "systemHealth": {
-                "vision": {"fps": 0, "captureFps": 0, "latencyMs": 0, "nemConfidence": 0, "oppConfidence": 0, "track": "ok"},
-                "path": {"validity": True},
-            },
+            # True = manual (driver) control, False = autonomous. Mirrors /nemesis/override.
+            "override": override,
+            "vision": {"fps": None, "captureFps": None, "latencyMs": None, "inferMs": None,
+                       "nemConfidence": 0, "oppConfidence": 0},
             "health": {
                 "rosConnected": False,
                 "visionMethod": "none",
@@ -124,27 +116,8 @@ class DashboardState:
                 "frameSizeMismatch": None,
                 "keepOut": [],
                 "keepOutCount": 0,
-                "imuStatus": "offline",
                 "motorsStatus": "offline",
                 "controlStatus": "offline",
-            },
-            "imu": {
-                "rotation": 0.0,
-                "track": 0.0,
-                "linSpeed": 0.0,
-                "connected": False,
-                "status": "offline",
-                "yawDeg": None,
-                "pitchDeg": None,
-                "rollDeg": None,
-                "gyroRad": None,
-                "gyroDeg": None,
-                "accel": None,
-                "accelNorm": None,
-                "hz": 0.0,
-                "packetCount": 0,
-                "timestamp": None,
-                "ageSec": None,
             },
             "motors": {
                 "connected": False,
@@ -166,36 +139,20 @@ class DashboardState:
                 "ageSec": None,
                 "source": "idle",
             },
-            "telemetry": {
-                "driveL": {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-                "driveR": {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-                "arm":    {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-                "weapon": {"escVolt": 0, "escCurr": 0, "escTemp": 0, "motorRPM": 0},
-            },
-            "controls": {"vision": [0, 0, 0], "path": [0, 0]},
-            "machineCondition": {"motors": [], "wheels": []},
-            "calculations": {
-                "WheelSlip": {"odometrySpeed": 0, "absVelDiff": 0},
-                "weapon": {"kineticEnergy": 0, "kineticETransfer": 0},
-            },
-            # True = that component has gone silent
-            "motorAlerts": {key: False for key in MOTOR_ALERT_KEYS},
-            # True = manual (driver) control, False = autonomous. Mirrors /nemesis/override.
-            "override": override,
         }
 
     def update(self, *path: str, **values):
-        """update("systemHealth", "vision", fps=60.0) sets fields of one section;
+        """update("vision", fps=60.0) sets fields of one section;
         update(override=True) sets top-level ones."""
         with self._lock:
             section = self._data
             for key in path:
                 section = section[key]
             for key, value in values.items():
-                if section.get(key) != value:
+                if key not in section or section[key] != value:
                     section[key] = value
                     self._dirty = True
-            if path == ("systemHealth", "vision") and values.get("captureFps", 0) > 0:
+            if path == ("vision",) and (values.get("captureFps") or 0) > 0:
                 if not self._data["health"]["cameraActive"]:
                     self._data["health"]["cameraActive"] = True
                     self._dirty = True
@@ -294,10 +251,9 @@ class DashboardState:
             self._data["health"]["controlStatus"] = "live"
             self._dirty = True
 
-    def heard(self, component: str, now: float):
-        """A ROS message from that component arrived at Unix time now."""
+    def vision(self, key: str):
         with self._lock:
-            self._last_heard[component] = now
+            return self._data["vision"][key]
 
     def _refresh_stream(
         self,
@@ -322,7 +278,6 @@ class DashboardState:
         else:
             status = "offline"
 
-        # Stop ticking ageSec once well past offline so idle tabs don't push updates forever
         age_out = round(age, 1) if age <= 10.0 else 10.0
         hz = _compute_hz(times, now, live_s)
 
@@ -349,21 +304,8 @@ class DashboardState:
         if changed:
             self._dirty = True
 
-    def refresh_alerts(self, now: float):
-        """Flag the components that have been silent for WATCHDOG_TIMEOUT seconds
-        and update live telemetry staleness."""
+    def refresh_streams(self, now: float):
         with self._lock:
-            alerts = self._data["motorAlerts"]
-            for key, last in self._last_heard.items():
-                silent = (now - last) > WATCHDOG_TIMEOUT
-                if alerts[key] != silent:
-                    alerts[key] = silent
-                    self._dirty = True
-
-            self._refresh_stream(
-                "imu", "imuStatus", self._last_imu_t, self._imu_times,
-                IMU_LIVE_S, IMU_OFFLINE_S, now,
-            )
             self._refresh_stream(
                 "motors", "motorsStatus", self._last_motors_t, self._motors_times,
                 MOTORS_LIVE_S, MOTORS_OFFLINE_S, now,
@@ -376,8 +318,7 @@ class DashboardState:
             )
 
     def capture_fps(self) -> float:
-        with self._lock:
-            return self._data["systemHealth"]["vision"]["captureFps"]
+        return self.vision("captureFps") or 0.0
 
     def to_json(self) -> str:
         """The whole state, as the message the page expects."""

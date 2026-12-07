@@ -7,9 +7,10 @@ model, GPU or ROS needed) and checks over HTTP and the WebSocket:
   1. the page is served, with its security headers,
   2. a request addressed to another host name is refused (DNS rebinding),
   3. a WebSocket opened by another site's page is refused,
-  4. state, vision and JPEG frames arrive,
+  4. state (every section the page reads), vision and JPEG frames arrive,
   5. video waits for "ready": one frame, then none until the page asks,
-  6. OVERRIDE sets the state asked for, also when asked twice, and is logged,
+  6. OVERRIDE sets the state asked for, also when asked twice, and is logged;
+     the page is told who has the robot,
   7. bad messages are ignored and the connection stays usable,
   8. more than 10 actions a second from one page are dropped,
   9. an oversized message closes only that connection,
@@ -36,6 +37,9 @@ import numpy as np
 
 DASHBOARD = Path(__file__).resolve().parents[2] / "nemesis_dashboard"
 results = []
+# The sections of the state message (nemesis_dashboard/src/types/dashboard.ts)
+SECTIONS = {"override", "authority", "authorityNote", "floorMap", "vision", "fixes", "engagement", "kinematics",
+            "arena", "telemetry", "parts", "imu", "commands", "weapon", "fight"}
 
 
 def check(name, ok, detail=""):
@@ -109,6 +113,10 @@ async def run_checks(base, origin):
                   "frame-ancestors 'none'" in csp and r.headers.get("X-Frame-Options") == "DENY"
                   and r.headers.get("X-Content-Type-Options") == "nosniff",
                   csp[:60] + "...")
+        # the second layout is a route of the same page, with or without a slash
+        for path in ("/draft", "/draft/"):
+            async with session.get(base + path) as r:
+                check(f"{path} serves the page", r.status == 200 and await r.text() == body, f"HTTP {r.status}")
         async with session.get(base + "/assets/missing.js") as r:
             check("missing asset is a 404, not the page", r.status == 404, f"HTTP {r.status}")
 
@@ -129,9 +137,20 @@ async def run_checks(base, origin):
             msg = await receive_until(ws, is_text("state"), 3)
             state = json.loads(msg.data)["data"] if msg is not None and msg.type == aiohttp.WSMsgType.TEXT else None
             check("state on connect (defaults to manual)", state is not None and state.get("override") is True)
+            missing = SECTIONS - set(state or {})
+            check("state has every section", not missing, ", ".join(sorted(missing)))
+            # --no-ros and no robot detected: unknown values are null, not zero
+            check("unknown numbers are null",
+                  state is not None and state["authority"] in ("waiting", "manual")
+                  and state["engagement"]["distanceFt"] is None and state["imu"]["yawDeg"] is None
+                  and state["telemetry"]["weapon"]["rpm"] is None and state["fight"]["clockS"] is None)
             msg = await receive_until(ws, is_text("vision"), 10)
-            check("vision messages", msg is not None and msg.type == aiohttp.WSMsgType.TEXT
-                  and json.loads(msg.data).get("detW") == 320)
+            vision = json.loads(msg.data) if msg is not None and msg.type == aiohttp.WSMsgType.TEXT else {}
+            check("vision messages", vision.get("detW") == 320
+                  and {"nemesisConf", "opponentConf", "distanceFt"} <= set(vision))
+            msg = await receive_until(
+                ws, lambda m: is_text("state")(m) and (json.loads(m.data)["data"]["vision"]["captureFps"] or 0) > 0, 10)
+            check("frame rate reaches the page", msg is not None)
 
             # 5. Credits
             msg = await receive_until(ws, is_frame, 10)
@@ -150,6 +169,8 @@ async def run_checks(base, origin):
             await ws.send_json({"type": "override", "manual": True})
             msg = await receive_until(ws, lambda m: is_text("state")(m) and json.loads(m.data)["data"]["override"], 3)
             check("override -> manual reaches the page", msg is not None)
+            check("the driver is shown as having the robot",
+                  msg is not None and json.loads(msg.data)["data"]["authority"] == "manual")
             await ws.send_json({"type": "override", "manual": True})
             await asyncio.sleep(0.3)
             check("asking for manual twice stays manual", await first_state(session, ws_url, origin) is True)
