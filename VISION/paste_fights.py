@@ -1,8 +1,8 @@
 """
 Make training images of Nemesis next to another robot by cutting and pasting real pixels.
 
-    python ZACVISIONQUEST/paste_fights.py              # 3000 fights + 300 empty arenas
-    python ZACVISIONQUEST/paste_fights.py --n 500 --preview 24
+    python VISION/paste_fights.py              # 3000 fights + 300 empty arenas
+    python VISION/paste_fights.py --n 500 --preview 24
 
 Writes dataset/paste/{images,labels} and dataset/data_paste.yaml. Training only.
 

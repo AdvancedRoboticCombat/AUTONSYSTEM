@@ -1,10 +1,10 @@
 """
 Fine-tune the detector on a new look of Nemesis (and a new camera angle) from one video of it driving alone.
 
-    python ZACVISIONQUEST/USETHISFORFINETUNE.py ~/new_nemesis.mp4
-    python ZACVISIONQUEST/USETHISFORFINETUNE.py ~/new_nemesis.mp4 --orient rotate-180 --start 60 --end 1260
-    python ZACVISIONQUEST/USETHISFORFINETUNE.py ~/new_nemesis.mp4 --build-only    # make the images, check preview.jpg, no training
-    python ZACVISIONQUEST/USETHISFORFINETUNE.py ~/new_nemesis.mp4 --skip-build    # train on images already made
+    python VISION/USETHISFORFINETUNE.py ~/new_nemesis.mp4
+    python VISION/USETHISFORFINETUNE.py ~/new_nemesis.mp4 --orient rotate-180 --start 60 --end 1260
+    python VISION/USETHISFORFINETUNE.py ~/new_nemesis.mp4 --build-only    # make the images, check preview.jpg, no training
+    python VISION/USETHISFORFINETUNE.py ~/new_nemesis.mp4 --skip-build    # train on images already made
 
 What to record
   About 20 minutes of the new Nemesis driving around the arena ON ITS OWN, with the camera exactly

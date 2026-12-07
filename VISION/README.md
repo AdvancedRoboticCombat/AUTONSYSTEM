@@ -1,4 +1,4 @@
-# ZACVISIONQUEST: the robot detector
+# VISION: the robot detector
 
 Trains the segmentation model the dashboard uses to find Nemesis and the
 opponent. Two classes: `0 robot`, `1 nemesis`.
@@ -8,21 +8,21 @@ Run everything from the repo root with the repo environment
 
 | Step | Command | Result |
 |---|---|---|
-| 1. Clean split | `python ZACVISIONQUEST/build_dataset.py` | `dataset/{train,valid,test}` |
-| 2. Unity images | `python ZACVISIONQUEST/unity_to_yolo.py --preview 80` | `dataset/sim`, and a count of Nemesis per clip |
-| 3. Check it | `python ZACVISIONQUEST/check_leaks.py` | must print `suspects: 0` |
-| 4. Train and compare | `python ZACVISIONQUEST/sweep.py` | `runs/sweep/results.csv` |
-| Results table | `python ZACVISIONQUEST/sweep.py --report` | |
-| Score any model | `python ZACVISIONQUEST/sweep.py --score MODEL.pt` | how it does on the held-out fight |
-| The final number | `python ZACVISIONQUEST/sweep.py --test` | `runs/sweep/test_result.txt` |
+| 1. Clean split | `python VISION/build_dataset.py` | `dataset/{train,valid,test}` |
+| 2. Unity images | `python VISION/unity_to_yolo.py --preview 80` | `dataset/sim`, and a count of Nemesis per clip |
+| 3. Check it | `python VISION/check_leaks.py` | must print `suspects: 0` |
+| 4. Train and compare | `python VISION/sweep.py` | `runs/sweep/results.csv` |
+| Results table | `python VISION/sweep.py --report` | |
+| Score any model | `python VISION/sweep.py --score MODEL.pt` | how it does on the held-out fight |
+| The final number | `python VISION/sweep.py --test` | `runs/sweep/test_result.txt` |
 
 ## Fight day: a new-looking Nemesis or a new camera angle
 
 Record about 20 minutes of the new Nemesis driving around the arena **alone**, from the fight-day
 camera position, then:
 
-    python ZACVISIONQUEST/USETHISFORFINETUNE.py VIDEO.mp4 --build-only   # check dataset/finetune_VIDEO/preview.jpg
-    python ZACVISIONQUEST/USETHISFORFINETUNE.py VIDEO.mp4 --skip-build   # fine-tune, about 30 to 60 minutes
+    python VISION/USETHISFORFINETUNE.py VIDEO.mp4 --build-only   # check dataset/finetune_VIDEO/preview.jpg
+    python VISION/USETHISFORFINETUNE.py VIDEO.mp4 --skip-build   # fine-tune, about 30 to 60 minutes
 
 It finds Nemesis in the frames, pastes opponents (TV footage and Unity robots) next to it, on top of it
 and under it, mixes in old training images, fine-tunes the best model, and scores old and new model on

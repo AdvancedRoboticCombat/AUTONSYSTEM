@@ -40,7 +40,7 @@ import torch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_PARITY_LIST = REPO_ROOT / "ZACVISIONQUEST" / "dataset" / "own_camera_valid.txt"
+DEFAULT_PARITY_LIST = REPO_ROOT / "VISION" / "dataset" / "own_camera_valid.txt"
 
 
 def sha256_file(path: Path) -> str:

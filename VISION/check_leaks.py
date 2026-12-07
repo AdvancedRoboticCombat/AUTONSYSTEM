@@ -1,7 +1,7 @@
 """
 Independent check that valid and test share no footage with what is trained on.
 
-    python ZACVISIONQUEST/check_leaks.py
+    python VISION/check_leaks.py
 
 build_dataset.py splits by file name. This looks at the pictures instead. "Train"
 here means everything a model is trained on: dataset/train and the Unity images in

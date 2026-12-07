@@ -3,9 +3,9 @@ Build an ultra-clean, zero-leak, SAM 2.1-segmented YOLO segmentation dataset fro
 visually audited Dec 4, 2026 BattleBox recordings.
 
 Usage:
-    .venv/bin/python ZACVISIONQUEST/build_dec04_dataset.py
+    .venv/bin/python VISION/build_dec04_dataset.py
 
-Outputs under ZACVISIONQUEST/dataset/dec04_clean/:
+Outputs under VISION/dataset/dec04_clean/:
     train/{images,labels}/        real solo Nemesis, real solo Opponent, 2-robot composites, empty hard negatives
     valid/{images,labels}/        100% pure real held-out frames (disjoint late 213524 + disjoint 200120 clips)
     data_dec04_valid.yaml         YOLO validation YAML (0: robot, 1: nemesis)

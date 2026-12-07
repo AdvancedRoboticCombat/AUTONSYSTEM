@@ -1,11 +1,11 @@
 """
 Train and compare YOLO segmentation models on the clean dataset.
 
-    python ZACVISIONQUEST/sweep.py                  # all stages, resumes where it stopped
-    python ZACVISIONQUEST/sweep.py --stage data     # one stage
-    python ZACVISIONQUEST/sweep.py --report         # just print the table
-    python ZACVISIONQUEST/sweep.py --score W.pt     # score any weights on the held-out fight
-    python ZACVISIONQUEST/sweep.py --test           # the one look at test, for the winner
+    python VISION/sweep.py                  # all stages, resumes where it stopped
+    python VISION/sweep.py --stage data     # one stage
+    python VISION/sweep.py --report         # just print the table
+    python VISION/sweep.py --score W.pt     # score any weights on the held-out fight
+    python VISION/sweep.py --test           # the one look at test, for the winner
 
 Stages, each building on the winner of the one before:
 
@@ -42,7 +42,7 @@ Each run saves every epoch and keeps the one that does best on the fight, becaus
 library's own choice of best epoch is made on all of valid, which is mostly TV footage.
 
 Test is touched once, at the end, for the winner only.
-Results: ZACVISIONQUEST/runs/sweep/results.csv
+Results: VISION/runs/sweep/results.csv
 """
 import argparse
 import csv

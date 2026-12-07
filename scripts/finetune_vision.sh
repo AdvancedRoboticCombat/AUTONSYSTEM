@@ -10,7 +10,7 @@
 #   scripts/finetune_vision.sh <video.mp4 | run_dir> ...   # use a specific video or recording folder
 #
 # Any extra flags (--start, --end, --every, --epochs, --fakes, --replay, --orient, --motion)
-# are forwarded directly to ZACVISIONQUEST/USETHISFORFINETUNE.py.
+# are forwarded directly to VISION/USETHISFORFINETUNE.py.
 source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
 
 VIDEO=""
@@ -57,10 +57,10 @@ fi
 echo ">>> Fine-tuning run: $RUN_NAME"
 echo ">>> Source video:    $VIDEO"
 
-python "$ROOT/ZACVISIONQUEST/USETHISFORFINETUNE.py" "$VIDEO" --name "$RUN_NAME" "${EXTRA_ARGS[@]}"
+python "$ROOT/VISION/USETHISFORFINETUNE.py" "$VIDEO" --name "$RUN_NAME" "${EXTRA_ARGS[@]}"
 
-PREVIEW="$ROOT/ZACVISIONQUEST/dataset/finetune_${RUN_NAME}/preview.jpg"
-BEST_PT="$ROOT/ZACVISIONQUEST/runs/finetune/${RUN_NAME}/weights/best.pt"
+PREVIEW="$ROOT/VISION/dataset/finetune_${RUN_NAME}/preview.jpg"
+BEST_PT="$ROOT/VISION/runs/finetune/${RUN_NAME}/weights/best.pt"
 
 if [[ -f $PREVIEW ]]; then
     echo ">>> Check auto-labels (red = Nemesis, green = robot): $PREVIEW"

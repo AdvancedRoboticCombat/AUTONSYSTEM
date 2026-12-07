@@ -1,10 +1,10 @@
 """
 Build the clean train / valid / test split from the contaminated dataset.
 
-    python ZACVISIONQUEST/build_dataset.py
+    python VISION/build_dataset.py
 
-Reads   ZACVISIONQUEST/Zac_vis_final_segmented_dataset/{train,valid}
-Writes  ZACVISIONQUEST/dataset/{train,valid,test}/{images,labels}, data*.yaml, manifest.csv
+Reads   VISION/Zac_vis_final_segmented_dataset/{train,valid}
+Writes  VISION/dataset/{train,valid,test}/{images,labels}, data*.yaml, manifest.csv
 
 The original folder is not touched. Images are hard links, so the clean set
 takes no extra disk space.

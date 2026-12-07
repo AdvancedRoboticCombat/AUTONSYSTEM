@@ -8,7 +8,7 @@ from above on the right (4 ft grid, 2 s trails). Per-frame positions go to a CSV
 Arena frame (same as the homography JSON): (0, 0) is the far-left floor corner as seen in the
 video, x runs right along the far wall, y runs toward the camera, both in feet.
 
-    python ZACVISIONQUEST/fight_topdown.py            # defaults reproduce runs/fight_video/
+    python VISION/fight_topdown.py            # defaults reproduce runs/fight_video/
 """
 import argparse
 import csv

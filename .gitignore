@@ -45,12 +45,18 @@ auton_training/ppo_models/jackpot_*/
 # Fight recordings
 *.mp4
 
-# Vision dataset, Unity clips, pretrained weights and training runs (large; rebuilt by ZACVISIONQUEST/*.py)
-ZACVISIONQUEST/Zac_vis_final_segmented_dataset/
-ZACVISIONQUEST/unity_renders/
-ZACVISIONQUEST/dataset/
-ZACVISIONQUEST/runs/
-ZACVISIONQUEST/weights/
+# Vision dataset, Unity clips, pretrained weights and training runs (large; rebuilt by VISION/*.py)
+VISION/Zac_vis_final_segmented_dataset/
+VISION/unity_renders/
+VISION/dataset/
+VISION/runs/
+VISION/weights/
 
 # SIM2REAL recordings (video and logs; large)
 SIM2REAL/runs/
+
+# Local export archives & cropped video batches (uploaded to Google Drive)
+nemesis_fight_data_google_drive_*.zip
+vegas_cropped_videos/
+nemesis_dashboard/saved.zip
+nemesis_dashboard/ziZjmhIb

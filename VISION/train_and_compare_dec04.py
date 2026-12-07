@@ -39,7 +39,7 @@ import torch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-ZVQ = REPO_ROOT / "ZACVISIONQUEST"
+ZVQ = REPO_ROOT / "VISION"
 DATA = ZVQ / "dataset"
 DEC04 = DATA / "dec04_clean"
 WEIGHTS_DIR = ZVQ / "weights"

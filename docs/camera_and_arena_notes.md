@@ -56,7 +56,7 @@ Floor mapping on undistorted pixels, pixels to feet:
 - Only the two far corners are in view. The nearest 5 to 7 ft of the floor is
   below the frame, and the far-right corner is cut off by a diagonal bumper.
 - `nemesis_dashboard/fight_video_homography.json` holds 137 points of the 4 ft
-  grid for this video. `ZACVISIONQUEST/runs/fight_video/homography_check.jpg`
+  grid for this video. `VISION/runs/fight_video/homography_check.jpg`
   shows the grid drawn over the arena.
 
 ## Axes used for the fight video

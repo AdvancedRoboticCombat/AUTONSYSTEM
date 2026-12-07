@@ -119,7 +119,7 @@ def detect_video_source(fallback: str = VIDEO_SOURCE, orientation: Optional[str]
 
 # Detector config (passed to the selected vision method via vision.get_detector).
 # Two classes (robot, nemesis), so Nemesis is told from the opponent by class, not by position.
-# It is ZACVISIONQUEST's all_fixes run, trained at 1280 px. The old one-class models
+# It is VISION's all_fixes run, trained at 1280 px. The old one-class models
 # (MediumBest.pt, MAYBEGRAYWORKS.pt, 640 px) are still in YOLO_models/.
 VISION_MODEL_PATH = "YOLO_models/all_fixes_1280.pt"
 VISION_MODEL_IMGSZ = 1280  # the size the model was trained at
@@ -140,7 +140,7 @@ JPEG_QUALITY = 40
 # a recorded fight is played through the detector instead of the camera.
 # =========================
 FIGHT_VIDEO_PATH = "/home/arc-lab-pc/battle_gamma08_fight.mp4"
-FIGHT_MODEL_PATH = "../ZACVISIONQUEST/runs/sweep/yolo26m-seg_1280_all_fixes/weights/chosen.pt"  # classes: robot, nemesis
+FIGHT_MODEL_PATH = "../VISION/runs/sweep/yolo26m-seg_1280_all_fixes/weights/chosen.pt"  # classes: robot, nemesis
 FIGHT_MODEL_IMGSZ = 1280
 # Arena points for that video: {"pixel_points": [[x, y], ...], "arena_points_ft": [[x, y], ...]}
 FIGHT_HOMOGRAPHY_PATH = "fight_video_homography.json"

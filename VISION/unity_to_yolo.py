@@ -1,9 +1,9 @@
 """
 Turn the Unity renders into YOLO segmentation labels.
 
-    python ZACVISIONQUEST/unity_to_yolo.py                        # every clip under Datasets/ and unity_renders/
-    python ZACVISIONQUEST/unity_to_yolo.py --renders DIR [DIR..]  # these folders instead (searched for run_*/sim*.mp4)
-    python ZACVISIONQUEST/unity_to_yolo.py --preview 60           # also save 60 labelled close-ups to look at
+    python VISION/unity_to_yolo.py                        # every clip under Datasets/ and unity_renders/
+    python VISION/unity_to_yolo.py --renders DIR [DIR..]  # these folders instead (searched for run_*/sim*.mp4)
+    python VISION/unity_to_yolo.py --preview 60           # also save 60 labelled close-ups to look at
 
 Writes
     dataset/sim/             the Unity robots pasted onto our own empty arena. Training uses this.

@@ -37,7 +37,7 @@ import numpy as np
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-ZVQ = REPO_ROOT / "ZACVISIONQUEST"
+ZVQ = REPO_ROOT / "VISION"
 DASH_DIR = REPO_ROOT / "nemesis_dashboard"
 for p in (str(ZVQ), str(DASH_DIR)):
     if p not in sys.path:
