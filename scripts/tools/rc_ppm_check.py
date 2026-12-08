@@ -47,6 +47,8 @@ if not os.environ.get("DISPLAY"):
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 SIM2REAL_PATH = REPO_ROOT / "nemesis_control" / "src" / "sim2real.py"
 TREAD_CAL_PATH = REPO_ROOT / "nemesis_control" / "tread_calibration.json"
 POLICY_YAML_PATH = REPO_ROOT / "nemesis_policy_engine" / "config" / "saw_policy.yaml"
@@ -987,6 +989,8 @@ def main() -> int:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(report, indent=2) + "\n")
+        if not is_offline or args.audio_test:
+            queue_files("diagnostics", out_path, [out_path])
 
     if args.json:
         print(json.dumps(report, indent=2))

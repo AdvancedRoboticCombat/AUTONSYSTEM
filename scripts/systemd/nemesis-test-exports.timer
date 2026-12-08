@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry pending Nemesis test exports
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target

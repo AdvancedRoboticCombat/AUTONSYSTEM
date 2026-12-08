@@ -24,6 +24,7 @@ import json
 import math
 import os
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -38,6 +39,9 @@ from maneuvers import tread_k
 from test_pilot import battlebox, latched
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+from test_exports import queue_files
+
 COLUMNS = {
     "commands": ["t", "left", "right", "blade", "arm"],
     "events": ["t", "event", "maneuver", "detail"],
@@ -160,17 +164,23 @@ class Recorder(Node):
         self._report()
         self.meta["ended"] = time.time()
         self.meta["row_counts"] = dict(self.count)
+        saved_files = []
+        for f in self.files.values():
+            try:
+                with f:
+                    f.flush()
+                    os.fsync(f.fileno())
+            except OSError:
+                continue
+            else:
+                saved_files.append(f.name)
         try:
             self._write_meta()
         except Exception:
             pass
-        for f in self.files.values():
-            try:
-                f.flush()
-                os.fsync(f.fileno())
-            except Exception:
-                pass
-            f.close()
+        else:
+            saved_files.append(self.folder / "meta.json")
+        return saved_files
 
 
 def main():
@@ -200,7 +210,9 @@ def main():
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
-        node.close()
+        saved_files = node.close()
+        if args.source == "robot":
+            queue_files("sim2real", node.folder, saved_files)
         print(f"[recorder] closed {node.folder}", flush=True)
         if rclpy.ok():
             node.destroy_node()

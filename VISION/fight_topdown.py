@@ -15,6 +15,7 @@ import csv
 import json
 import shutil
 import subprocess
+import sys
 from collections import deque
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from ultralytics import YOLO
 from ultralytics.utils import LOGGER
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "scripts"))
+from test_exports import queue_files
 ARENA_FT = 48.0
 RED, GREEN = (0, 0, 255), (0, 220, 0)                      # BGR: Nemesis, opponent
 ROBOTS = {"nemesis": ("Nemesis", RED), "robot": ("Opponent", GREEN)}
@@ -108,8 +111,15 @@ def open_writer(path, fps):
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
                "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", str(path)]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-        return (lambda f: proc.stdin.write(f.tobytes())), (lambda: (proc.stdin.close(), proc.wait()))
+        def finish():
+            proc.stdin.close()
+            if proc.wait() != 0:
+                raise RuntimeError(f"Encoder did not finish a video at {path}")
+
+        return (lambda f: proc.stdin.write(f.tobytes())), finish
     vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (W, H))
+    if not vw.isOpened():
+        raise RuntimeError(f"Could not open video writer at {path}")
     return vw.write, vw.release
 
 
@@ -189,9 +199,15 @@ def main():
             frame_no += 1
         if frame_no % 400 < len(frames):
             print(f"{frame_no}/{total} frames", flush=True)
-    close()
     csv_file.close()
     cap.release()
+    close()
+    if frame_no:
+        source_video = Path(args.video)
+        if source_video.name == "video.mp4":
+            queue_files("camera", source_video.parent, [out_dir / "fight_topdown.mp4", out_dir / "positions.csv"])
+        else:
+            queue_files("analysis", source_video, [out_dir / "fight_topdown.mp4", out_dir / "positions.csv"])
     print(f"wrote {out_dir / 'fight_topdown.mp4'} and positions.csv ({frame_no} frames)")
     for name, (label, _) in ROBOTS.items():
         print(f"  {label}: detected in {seen[name]}/{frame_no} frames ({100 * seen[name] / max(frame_no, 1):.1f} %)")

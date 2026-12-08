@@ -35,6 +35,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 log = logging.getLogger("nemesis.imu_recorder")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 _TELEM_DIR = REPO_ROOT / "telemetry" / "ros_node"
 if str(_TELEM_DIR) not in sys.path:
     sys.path.insert(0, str(_TELEM_DIR))
@@ -722,6 +724,7 @@ def main() -> None:
     parser.add_argument("--max-gap", type=float, default=0.15, help="Max sync gap in seconds (default 0.15)")
     args = parser.parse_args()
     stats = sync_frames_and_imu(args.sync, max_gap_s=args.max_gap)
+    queue_files("camera", args.sync, [args.sync / "synced_frames.csv", args.sync / "recording_meta.json"])
     print(json.dumps(stats, indent=2))
 
 

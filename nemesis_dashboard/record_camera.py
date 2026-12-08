@@ -37,6 +37,8 @@ import time
 import cv2
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "scripts"))
+from test_exports import queue_files
 os.chdir(ROOT)
 
 import camera_setup
@@ -196,8 +198,10 @@ def main():
 
             if args.out:
                 rec_dir = Path(args.out)
-                if (rec_dir / "video.mp4").exists():
-                    rec_dir = rec_dir / datetime.now().strftime("%Y%m%d_%H%M%S")
+                if any((rec_dir / name).exists() for name in ("video.mp4", "frames.csv", "imu.csv")):
+                    now = datetime.now()
+                    segment = rec_dir / now.strftime("%Y%m%d_%H%M%S")
+                    rec_dir = segment if not segment.exists() else rec_dir / now.strftime("%Y%m%d_%H%M%S_%f")
             else:
                 rec_dir = ROOT / "saved_camera_recordings" / "auto" / datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -272,27 +276,33 @@ def main():
                             break
             finally:
                 cap.release()
-                recorder.close()
-                if imu_recorder is not None:
-                    cam_meta = {
-                        "width": int(actual["Width"]),
-                        "height": int(actual["Height"]),
-                        "fps": capture_fps,
-                        "dropped_frames": recorder.dropped,
-                        "orientation": actual.get("Orientation"),
-                        "exposure_us": actual.get("ExposureTime"),
-                    }
-                    stats = imu_recorder.close(camera_meta=cam_meta)
-                    log.info(
-                        "Saved synced IMU -> %s (%d/%d frames synced [%.1f%%], %d IMU pkts @ %.1f Hz, median |dt|=%s ms)",
-                        rec_dir / "synced_frames.csv",
-                        stats["synced_frames"],
-                        stats["video_frames"],
-                        stats["sync_coverage_pct"],
-                        stats["imu_packets_valid"],
-                        stats["imu_hz"],
-                        stats["median_abs_sync_dt_ms"],
-                    )
+                saved_files = recorder.close()
+                try:
+                    if imu_recorder is not None:
+                        cam_meta = {
+                            "width": int(actual["Width"]),
+                            "height": int(actual["Height"]),
+                            "fps": capture_fps,
+                            "dropped_frames": recorder.dropped,
+                            "orientation": actual.get("Orientation"),
+                            "exposure_us": actual.get("ExposureTime"),
+                        }
+                        stats = imu_recorder.close(camera_meta=cam_meta)
+                        log.info(
+                            "Saved synced IMU -> %s (%d/%d frames synced [%.1f%%], %d IMU pkts @ %.1f Hz, median |dt|=%s ms)",
+                            rec_dir / "synced_frames.csv",
+                            stats["synced_frames"],
+                            stats["video_frames"],
+                            stats["sync_coverage_pct"],
+                            stats["imu_packets_valid"],
+                            stats["imu_hz"],
+                            stats["median_abs_sync_dt_ms"],
+                        )
+                        saved_files.extend(rec_dir / name for name in (
+                            "imu.csv", "synced_frames.csv", "recording_meta.json",
+                        ) if (rec_dir / name).is_file())
+                finally:
+                    queue_files("camera", rec_dir, saved_files)
                 log.info("Saved recording to %s", rec_dir / "video.mp4")
 
             if args.out and not stop_requested:

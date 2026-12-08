@@ -105,13 +105,19 @@ wait_recorder() {
 stop_all() {
     trap - EXIT
     local i
-    for (( i = ${#PIDS[@]} - 1; i >= 0; i-- )); do stop_background "${PIDS[i]}"; done
+    for (( i = ${#PIDS[@]} - 1; i >= 0; i-- )); do
+        stop_background "${PIDS[i]}"
+        wait "${PIDS[i]}" || true
+    done
     echo ">>> Stopped everything. Run folder: $RUN_DIR"
     if [[ $AUTO_ANALYZE == 1 && -f $RUN_DIR/position.csv ]]; then
         echo ">>> Running SIM2REAL/analyze.py on $RUN_DIR ..."
-        python SIM2REAL/analyze.py "$RUN_DIR" $([[ $IMU == 0 ]] && echo "--no-imu") || true
+        NEMESIS_TEST_EXPORT_RUN="$RUN_DIR" python SIM2REAL/analyze.py "$RUN_DIR" $([[ $IMU == 0 ]] && echo "--no-imu") || true
     else
         echo ">>> Analyze with: .venv/bin/python SIM2REAL/analyze.py $RUN_DIR"
+    fi
+    if [[ $DRY == 0 ]]; then
+        python scripts/test_exports.py release-run "$RUN_DIR" || true
     fi
 }
 
@@ -210,11 +216,11 @@ mkdir -p "$RUN_DIR/logs"
 trap stop_all EXIT
 trap 'exit 130' INT TERM
 export NEMESIS_START_MANUAL=1
-start recorder "${RECORDER[@]}" --source robot
+start recorder env NEMESIS_TEST_EXPORT_RUN="$RUN_DIR" "${RECORDER[@]}" --source robot
 wait_recorder
 if [[ $ATTACH == 0 ]]; then
     start autonomy "${LAUNCH[@]}"
-    start dashboard "${DASHBOARD[@]}"
+    start dashboard env NEMESIS_TEST_EXPORT_RUN="$RUN_DIR" "${DASHBOARD[@]}"
 fi
 if [[ $PREFLIGHT == 1 ]]; then
     PRE_WAIT=$([[ $ATTACH == 1 ]] && echo 10 || echo 90)

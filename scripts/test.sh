@@ -12,6 +12,7 @@
 #                                manual override, and vision-loss stop
 source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
 set +e
+export NEMESIS_SKIP_TEST_EXPORTS=1
 steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend derived dashboard pipeline)
 failed=()
 

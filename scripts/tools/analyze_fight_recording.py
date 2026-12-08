@@ -28,6 +28,8 @@ import numpy as np
 from scipy.signal import savgol_filter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 DASH_DIR = REPO_ROOT / "nemesis_dashboard"
 for p in (str(DASH_DIR), str(REPO_ROOT / "auton_training")):
     if p not in sys.path:
@@ -591,6 +593,10 @@ def main() -> None:
     ap.add_argument("--plot", type=Path, default=None, help="Output PNG plot path")
     args = ap.parse_args()
     summary = run_analysis(args.rec_dir, stride=args.stride, plot_out=args.plot)
+    files = [args.rec_dir / "fight_tracks.csv", args.rec_dir / "fight_analysis.json"]
+    if args.plot is not None:
+        files.append(args.plot)
+    queue_files("camera", args.rec_dir, files)
     print(json.dumps(summary, indent=2))
 
 

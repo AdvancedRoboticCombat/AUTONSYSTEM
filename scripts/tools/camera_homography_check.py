@@ -49,6 +49,8 @@ import cv2
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 DASHBOARD_DIR = REPO_ROOT / "nemesis_dashboard"
 if str(DASHBOARD_DIR) not in sys.path:
     sys.path.insert(0, str(DASHBOARD_DIR))
@@ -1132,6 +1134,8 @@ def main() -> int:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(report, indent=2) + "\n")
+        if not is_offline:
+            queue_files("diagnostics", out_path, [out_path])
 
     if args.json:
         print(json.dumps(report, indent=2))
