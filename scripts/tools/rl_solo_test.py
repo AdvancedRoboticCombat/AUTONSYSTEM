@@ -37,6 +37,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from test_exports import queue_files
 AUTON_DIR = ROOT / "auton_training"
 SIM2REAL_DIR = ROOT / "SIM2REAL"
 DEFAULT_PARAMS = ROOT / "nemesis_policy_engine" / "config" / "saw_policy.yaml"
@@ -895,6 +897,8 @@ def main():
         _stop_procs(other_procs)
         for lf in log_files:
             lf.close()
+        if not args.dry:
+            queue_files("diagnostics", log_dir / f"rl_solo_{ts}", [lf.name for lf in log_files])
 
     # Compute final summary metrics
     active_s = snap_active_s if snap_active_s is not None else (

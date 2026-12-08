@@ -35,6 +35,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 log = logging.getLogger("nemesis.imu_recorder")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 _TELEM_DIR = REPO_ROOT / "telemetry" / "ros_node"
 if str(_TELEM_DIR) not in sys.path:
     sys.path.insert(0, str(_TELEM_DIR))
@@ -108,6 +110,7 @@ class ImuRecorder:
         self.csv_path = self.folder / "imu.csv"
         self.synced_path = self.folder / "synced_frames.csv"
         self.meta_path = self.folder / "recording_meta.json"
+        self.saved_files: list[Path] = []
 
         self.source_mode = source  # "auto" | "serial" | "ros"
         self.explicit_port = port
@@ -483,8 +486,8 @@ class ImuRecorder:
         self._thread.join(timeout=3.0)
         with self._lock:
             if self._fh is not None and not self._fh.closed:
-                self._fh.flush()
                 self._fh.close()
+                self.saved_files.append(self.csv_path)
 
         drift_ppm = None
         if (
@@ -506,6 +509,7 @@ class ImuRecorder:
             imu_source=self.active_source,
             clock_drift_ppm=drift_ppm,
         )
+        self.saved_files.extend((self.synced_path, self.meta_path))
         return sync_stats
 
 
@@ -722,6 +726,7 @@ def main() -> None:
     parser.add_argument("--max-gap", type=float, default=0.15, help="Max sync gap in seconds (default 0.15)")
     args = parser.parse_args()
     stats = sync_frames_and_imu(args.sync, max_gap_s=args.max_gap)
+    queue_files("camera", args.sync, [args.sync / "synced_frames.csv", args.sync / "recording_meta.json"])
     print(json.dumps(stats, indent=2))
 
 

@@ -33,6 +33,8 @@ import yaml
 from scipy.signal import savgol_filter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 REC_DIR = REPO_ROOT / "nemesis_dashboard" / "saved_camera_recordings" / "auto" / "20261205_141555"
 POLICY_YAML = REPO_ROOT / "nemesis_policy_engine" / "config" / "saw_policy.yaml"
 HOMOG_JSON = REPO_ROOT / "nemesis_dashboard" / "arena_homography.json"
@@ -450,6 +452,7 @@ def main() -> None:
     OUT_PLOT.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT_PLOT)
     plt.close(fig)
+    queue_files("camera", REC_DIR, [OUT_JSON, OUT_PLOT])
     print(f"[deep] Saved plot -> {OUT_PLOT}", flush=True)
 
 

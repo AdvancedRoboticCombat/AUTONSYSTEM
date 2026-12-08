@@ -29,6 +29,8 @@ import cv2
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from test_exports import queue_files
 sys.path.insert(0, str(REPO_ROOT / "nemesis_dashboard"))
 from utils.homography import Homography  # noqa: E402
 
@@ -571,7 +573,8 @@ def render_runs(
 
     cap.release()
     proc.stdin.close()
-    proc.wait()
+    if proc.wait() != 0 or not total_written:
+        raise RuntimeError(f"Encoder did not finish a video at {out_mp4}")
     print(f"[done] Wrote {total_written} frames ({total_written / out_fps:.1f}s) -> {out_mp4} ({out_mp4.stat().st_size / 1e6:.1f} MB)")
 
 
@@ -602,6 +605,7 @@ def main():
         ),
     ]
     render_runs(args.video_dir, args.homography, run_specs, args.out, out_fps=args.fps)
+    queue_files("camera", args.video_dir, [args.out])
 
 
 if __name__ == "__main__":

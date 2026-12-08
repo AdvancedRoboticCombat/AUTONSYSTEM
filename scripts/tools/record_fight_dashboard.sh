@@ -53,4 +53,6 @@ asyncio.run(press())
 EOF
 
 wait "$FFMPEG_PID"
+FFMPEG_PID=
+"$ROOT/.venv/bin/python" "$ROOT/scripts/test_exports.py" queue analysis "$OUT" "$OUT"
 echo "Saved $OUT"

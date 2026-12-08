@@ -41,6 +41,7 @@ class FrameRecorder:
         os.makedirs(folder, exist_ok=True)
         self.scale = scale
         self.dropped = 0
+        self.saved_files = []
         self._last_drop_print = 0.0
         self._queue = queue.Queue(maxsize=RECORD_QUEUE_FRAMES)
         self._thread = threading.Thread(target=self._writer_thread_fn, daemon=True)
@@ -61,14 +62,21 @@ class FrameRecorder:
         """Encode what is still queued and finish both files."""
         self._queue.put(None)
         self._thread.join()
+        return self.saved_files
 
     def _writer_thread_fn(self):
         ffmpeg = None
         written = 0
+        csv_closed = False
+        stop_received = False
         try:
             with open(self.csv_path, "w", buffering=1) as rows:  # line-buffered: complete after a crash too
                 rows.write("frame,t\n")
-                while (item := self._queue.get()) is not None:
+                while not stop_received:
+                    item = self._queue.get()
+                    if item is None:
+                        stop_received = True
+                        continue
                     frame, t, fps = item
                     if ffmpeg is None:
                         # The first frame sets the size (H.264 needs even numbers)
@@ -89,10 +97,13 @@ class FrameRecorder:
                     ffmpeg.stdin.flush()
                     rows.write(f"{written},{t:.6f}\n")
                     written += 1
+            csv_closed = True
         except Exception as error:  # ffmpeg missing or stopped (its own message is above), disk full...
             log.error(f"❌ Recording stopped after {written} frames: {error!r}")
-            while self._queue.get() is not None:  # keep the queue empty until close()
-                pass
+            while not stop_received:  # keep the queue empty until close()
+                stop_received = self._queue.get() is None
+        if written and csv_closed:
+            self.saved_files.append(self.csv_path)
         if ffmpeg:
             # Closing its input makes ffmpeg finish the mp4; without this it would not play.
             try:
@@ -102,4 +113,6 @@ class FrameRecorder:
             if ffmpeg.wait() != 0:
                 log.error(f"❌ ffmpeg failed: {self.video_path} is not usable")
                 return
+            if written:
+                self.saved_files.append(self.video_path)
         log.info(f"⏹ Recording: {written} frames in {self.video_path}, {self.dropped} dropped")

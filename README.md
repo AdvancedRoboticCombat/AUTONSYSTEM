@@ -144,6 +144,65 @@ scripts/sim.sh nn weapon:=true  # ... with the blade and arm joints driven too
 scripts/sim.sh sim              # drive Nemesis by radio (also: playground, horiz_test, vert_test)
 ```
 
+## Google Drive test exports
+
+Once enabled on the lab PC, each new physical recording or saved analysis is
+queued after the file closes. The local paths stay the same. The uploader
+retries in the background. Keep queued source files on the lab PC until their
+status reads `uploaded`. Dry runs and existing files outside new exports stay
+local. Set `NEMESIS_SKIP_TEST_EXPORTS=1` when recording a simulated ROS session
+manually with `scripts/record.sh` or when using a capture tool with synthetic
+inputs.
+
+### Lab PC setup
+
+1. Install `rclone`. Give the lab Google account upload access to the destination
+   folder and enable the Drive API for the lab's OAuth desktop client.
+   In `rclone config`, create a remote named `nemesis-test-data`, sign in with
+   the lab account, and set the remote's `root_folder_id` to the ID in the
+   destination URL. Select its Shared drive during setup if applicable. Keep
+   the OAuth credentials in the lab user's private rclone configuration.
+   See the [rclone Google Drive setup](https://rclone.org/drive/).
+2. From the repo root, configure the uploader and enable its user timer.
+
+   ```bash
+   cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+   mkdir -p "$cfg/nemesis" "$cfg/systemd/user"
+   printf '{"remote":"nemesis-test-data:"}\n' > "$cfg/nemesis/test-exports.json"
+   printf 'NEMESIS_EXPORT_SCRIPT="%s"\n' "$PWD/scripts/test_exports.py" > "$cfg/nemesis/test-exports.env"
+   cp scripts/systemd/nemesis-test-exports.{service,timer} "$cfg/systemd/user/"
+   systemctl --user daemon-reload
+   systemctl --user enable --now nemesis-test-exports.timer
+   ```
+
+   Enable lingering for the lab user with `loginctl enable-linger "$USER"` if
+   uploads need to continue while the user is signed out. Use a new remote name
+   if the destination folder changes, so pending jobs keep their original target.
+3. Record for a few seconds, then stop with Ctrl-C.
+
+   ```bash
+   test_run="$HOME/drive-smoke-$(date +%Y%m%d-%H%M%S)"
+   scripts/record_camera.sh --out "$test_run" --no-imu --no-display
+   ls -lh "$test_run"/{video.mp4,frames.csv}
+   systemctl --user start nemesis-test-exports.service
+   python3 scripts/test_exports.py status
+   ```
+
+   Confirm both files show `uploaded` and open them in the Drive folder from
+   step 1. Repeat with the network disconnected, then reconnect and confirm the
+   files upload without creating a second copy.
+
+```bash
+python3 scripts/test_exports.py status
+python3 scripts/test_exports.py retry
+python3 scripts/test_exports.py import-zorro /path/to/session /path/to/sd/LOGS/file.csv
+```
+
+The Zorro import defaults to a camera session. Use `--kind sim2real` or
+`--kind match` for those session folders. It saves the CSVs in the session's
+`zorro_logs/` directory. Drive paths group files as
+`<type>/<session-name>-<id>/<file>`.
+
 ## Camera and arena setup
 
 Hardware: PoE injector to power, short Ethernet from PC to "Data In", long

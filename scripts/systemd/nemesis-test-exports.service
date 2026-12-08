@@ -1,0 +1,8 @@
+[Unit]
+Description=Copy completed Nemesis test exports to Google Drive
+
+[Service]
+Type=oneshot
+EnvironmentFile=%E/nemesis/test-exports.env
+ExecStart=/usr/bin/python3 ${NEMESIS_EXPORT_SCRIPT} upload
+Nice=10

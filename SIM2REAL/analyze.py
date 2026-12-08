@@ -51,6 +51,9 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from test_exports import queue_files
+
 import numpy as np
 from scipy.optimize import least_squares
 
@@ -2055,6 +2058,10 @@ def analyze(run_dir, use_imu=True, numbers=None, say=print, print_summary=True):
     if overall["fit_typical_ft"] is not None and np.isfinite(overall["fit_typical_ft"]):
         say(f"  replay: fitted typically {overall['fit_typical_ft']:.2f} ft off (worst {overall['fit_worst_ft']:.2f}), "
             f"nominal {overall['nominal_typical_ft']:.2f} ft (worst {overall['nominal_worst_ft']:.2f})")
+    if run.source == "robot":
+        queue_files("sim2real", d, [d / name for name in (
+            "fit.json", "summary.json", "saw_policy_patch.yaml", "replay.csv", "replay.png", "report.md",
+        )])
     say(f"  wrote fit.json, summary.json, saw_policy_patch.yaml, replay.csv, replay.png, report.md in {d}")
     if print_summary:
         print_executive_summary(summary_obj, patch_text, say=say)

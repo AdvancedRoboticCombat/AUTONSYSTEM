@@ -11,6 +11,8 @@ import os
 import shutil
 import signal
 import tempfile
+import sys
+from pathlib import Path
 import threading
 from datetime import datetime
 import time
@@ -24,6 +26,9 @@ from .config import LOCAL_HOSTS, LOG_DIR, WATCHDOG_TIMEOUT, Config, resolve
 from .recorder import FrameRecorder
 from .server import WebServer
 from .state import DashboardState, FrameStore
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from test_exports import queue_files
 
 log = logging.getLogger("nemesis")
 audit = logging.getLogger("nemesis.audit")
@@ -246,15 +251,17 @@ class Dashboard:
             pass
         finally:
             self.stop.set()
-            # Let the threads finish their current frame: exiting while one is
-            # still inside OpenCV or the detector aborts the process.
-            for thread in [*self._threads, self._fight_thread]:
-                if thread:
-                    thread.join(timeout=2)
-            self.ros.shutdown()
-            self.server.stop()
-            if self.recorder:
-                self.recorder.close()
+            try:
+                # Let the threads finish their current frame before exiting.
+                for thread in [*self._threads, self._fight_thread]:
+                    if thread:
+                        thread.join(timeout=2)
+                self.ros.shutdown()
+                self.server.stop()
+            finally:
+                if self.recorder:
+                    saved_files = self.recorder.close()
+                    queue_files("camera", cfg.record_dir, saved_files)
 
     def _check_host(self):
         cfg = self.config

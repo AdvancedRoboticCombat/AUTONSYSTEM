@@ -6,13 +6,15 @@
 #   scripts/test.sh deps         .venv is built from the current requirements.lock
 #   scripts/test.sh frontend     dashboard TypeScript type check
 #   scripts/test.sh derived      the numbers the dashboard works out (distance, speeds, ...)
+#   scripts/test.sh exports      local saves and Drive upload queue using stand-ins
 #   scripts/test.sh dashboard    dashboard backend without camera or ROS: page, WebSocket,
 #                                video credits, OVERRIDE, refused connections
 #   scripts/test.sh pipeline     fake camera -> Kalman -> policy -> /control/channels,
 #                                manual override, and vision-loss stop
 source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
 set +e
-steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend derived dashboard pipeline)
+export NEMESIS_SKIP_TEST_EXPORTS=1
+steps=("$@"); [[ ${#steps[@]} -eq 0 ]] && steps=(env deps frontend derived exports dashboard pipeline)
 failed=()
 
 run() {   # run <name> <command...>
@@ -53,6 +55,8 @@ for step in "${steps[@]}"; do
             run "frontend type check" bash -c "cd nemesis_dashboard && npx tsc --noEmit -p tsconfig.app.json" ;;
         derived)
             run "dashboard numbers" env NEMESIS_LOG_DIR="$ROOT/logs" python -m unittest discover -s nemesis_dashboard/tests ;;
+        exports)
+            run "test data exports" python -m unittest discover -s scripts/tests ;;
         dashboard)
             mkdir -p logs
             run "dashboard backend" env NEMESIS_LOG_DIR="$ROOT/logs" python scripts/tools/dashboard_smoke_test.py ;;

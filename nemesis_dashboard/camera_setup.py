@@ -47,6 +47,8 @@ from gi.repository import Gst, GstVideo
 from PIL import Image, ImageTk
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "scripts"))
+from test_exports import queue_files
 os.chdir(ROOT)
 SETTINGS_FILE = ROOT / "camera_settings.json"
 
@@ -663,6 +665,7 @@ class Preview:
         self.record_stop = threading.Event()
 
         def record():
+            written = 0
             deadline = time.perf_counter()
 
             try:
@@ -675,6 +678,7 @@ class Preview:
                                 frame, size, interpolation=cv2.INTER_AREA
                             )
                         ffmpeg.stdin.write(frame.tobytes())
+                        written += 1
 
                     deadline += 1 / 30
 
@@ -695,7 +699,8 @@ class Preview:
                     ffmpeg.stdin.close()
                 except OSError:
                     pass
-                ffmpeg.wait(timeout=10)
+                if ffmpeg.wait(timeout=10) == 0 and written:
+                    queue_files("camera", Path(path).parent, [path])
 
         self.record_thread = threading.Thread(
             target=record, daemon=True
@@ -1286,6 +1291,7 @@ class Setup:
 
             if not cv2.imwrite(str(path), frame):
                 raise RuntimeError("Could not save photo.")
+            queue_files("camera", directory, [path])
 
             board = False
 

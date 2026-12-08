@@ -46,6 +46,8 @@ REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__fil
 TELEMETRY_NODE_DIR = os.path.join(REPO_ROOT, "telemetry", "ros_node")
 if TELEMETRY_NODE_DIR not in sys.path:
     sys.path.insert(0, TELEMETRY_NODE_DIR)
+sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
+from test_exports import queue_files
 
 try:
     from telemetry_packet import LEGACY_PACKET_SIZE, PACKET_SIZE, parse_packet as _base_parse_packet  # noqa: E402
@@ -1190,6 +1192,7 @@ def main() -> int:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(report, indent=2) + "\n")
+        queue_files("diagnostics", out_path, [out_path])
         if not quiet:
             print(f"\nSaved JSON report -> {out_path}")
 
