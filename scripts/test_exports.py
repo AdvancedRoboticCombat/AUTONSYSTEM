@@ -34,10 +34,14 @@ def _config():
     return remote
 
 
+def _state_dir():
+    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return base / "nemesis/test-exports"
+
+
 @contextmanager
 def _database():
-    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    directory = base / "nemesis/test-exports"
+    directory = _state_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(directory / "queue.sqlite3", timeout=2)
     try:
@@ -76,9 +80,19 @@ def _destination(kind, group, source):
     return f"{kind}/{label[:80]}-{identifier}/{relative.as_posix()}"
 
 
-def _register(db, remote, kind, group, files, batch=None):
+def _available_files(files):
     for filename in files:
-        source = Path(filename).resolve()
+        try:
+            source = Path(filename).resolve()
+            signature = _signature(source)
+        except (OSError, RuntimeError, ValueError) as error:
+            log.warning("Could not queue %s for Drive: %s", filename, error)
+            continue
+        yield source, signature
+
+
+def _register(db, remote, kind, group, files, batch=None):
+    for source, signature in files:
         db.execute("""
             INSERT INTO files (remote, destination, source, signature, state, batch)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -86,7 +100,7 @@ def _register(db, remote, kind, group, files, batch=None):
                 source = excluded.source, signature = excluded.signature, state = excluded.state,
                 attempts = 0, retry_at = 0, error = NULL, batch = excluded.batch
             WHERE files.signature != excluded.signature OR files.source != excluded.source
-        """, (remote, _destination(kind, group, source), str(source), _signature(source),
+        """, (remote, _destination(kind, group, source), str(source), signature,
               "held" if batch else "pending", str(batch) if batch else None))
 
 
@@ -98,18 +112,18 @@ def queue_files(kind, group, files):
         remote = _config()
         if remote is None:
             return
-        paths = [Path(path).resolve() for path in files]
-        if not paths:
+        available = list(_available_files(files))
+        if not available:
             return
         group = Path(group).resolve()
         managed_run = os.environ.get("NEMESIS_TEST_EXPORT_RUN")
         batch = Path(managed_run).resolve() if managed_run else None
-        if batch and all(path.is_relative_to(batch) for path in paths):
+        if batch and all(source.is_relative_to(batch) for source, _ in available):
             kind, group = "sim2real", batch
         else:
             batch = None
         with _database() as db:
-            _register(db, remote, kind, group, paths, batch)
+            _register(db, remote, kind, group, available, batch)
     except (OSError, ValueError, sqlite3.Error) as error:
         log.warning("Saved locally. Could not queue test export for Drive (%s): %s", group, error)
 
@@ -122,8 +136,9 @@ def release_run(folder):
     if remote is None:
         return
     folder = folder.resolve()
+    logs = _available_files((folder / "logs").glob("*.log"))
     with _database() as db:
-        _register(db, remote, "sim2real", folder, (folder / "logs").glob("*.log"))
+        _register(db, remote, "sim2real", folder, logs)
         db.execute("""UPDATE files SET state = 'pending', batch = NULL
                       WHERE remote = ? AND batch = ? AND state = 'held'""", (remote, str(folder)))
 
@@ -149,8 +164,7 @@ def upload():
     if remote is None:
         return
     with _database() as db:
-        directory = Path(db.execute("PRAGMA database_list").fetchone()["file"]).parent
-        with (directory / "uploader.lock").open("a") as lock:
+        with (_state_dir() / "uploader.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

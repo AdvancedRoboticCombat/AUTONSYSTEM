@@ -58,6 +58,27 @@ class TestExportQueue(unittest.TestCase):
         self.assertTrue(self.frames.is_file())
         self.assertEqual(self.queue(), [])
 
+    def test_unavailable_artifact_does_not_drop_other_files(self):
+        missing = self.run_dir / "missing.csv"
+        with self.assertLogs(exports.log, level="WARNING"):
+            exports.queue_files("camera", self.run_dir, [missing, self.frames])
+        row, = self.queue()
+        self.assertEqual(Path(row["source"]), self.frames.resolve())
+
+    def test_failed_imu_sync_reports_only_the_closed_raw_csv(self):
+        dashboard = SCRIPTS.parent / "nemesis_dashboard"
+        with mock.patch.object(sys, "path", [str(dashboard), *sys.path]):
+            from backend import imu_recorder
+
+        with (mock.patch.object(imu_recorder.ImuRecorder, "_run"),
+              mock.patch.object(imu_recorder, "sync_frames_and_imu", side_effect=OSError("sync failed"))):
+            recorder = imu_recorder.ImuRecorder(self.run_dir)
+            with self.assertRaisesRegex(OSError, "sync failed"):
+                recorder.close()
+
+        self.assertEqual(recorder.saved_files, [self.run_dir / "imu.csv"])
+        self.assertEqual(recorder.csv_path.read_text(), imu_recorder.IMU_CSV_HEADER)
+
     def test_upload_retries_in_a_new_process_without_duplicates(self):
         self.executable("rclone", """
 import os

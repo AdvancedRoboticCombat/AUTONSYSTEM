@@ -110,6 +110,7 @@ class ImuRecorder:
         self.csv_path = self.folder / "imu.csv"
         self.synced_path = self.folder / "synced_frames.csv"
         self.meta_path = self.folder / "recording_meta.json"
+        self.saved_files: list[Path] = []
 
         self.source_mode = source  # "auto" | "serial" | "ros"
         self.explicit_port = port
@@ -485,8 +486,8 @@ class ImuRecorder:
         self._thread.join(timeout=3.0)
         with self._lock:
             if self._fh is not None and not self._fh.closed:
-                self._fh.flush()
                 self._fh.close()
+                self.saved_files.append(self.csv_path)
 
         drift_ppm = None
         if (
@@ -508,6 +509,7 @@ class ImuRecorder:
             imu_source=self.active_source,
             clock_drift_ppm=drift_ppm,
         )
+        self.saved_files.extend((self.synced_path, self.meta_path))
         return sync_stats
 
 

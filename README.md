@@ -178,9 +178,19 @@ inputs.
    Enable lingering for the lab user with `loginctl enable-linger "$USER"` if
    uploads need to continue while the user is signed out. Use a new remote name
    if the destination folder changes, so pending jobs keep their original target.
-3. Record a short video and CSV, then check their status and confirm both files
-   appear under the intended Drive folder. Check that a recording made offline
-   uploads after the connection returns.
+3. Record for a few seconds, then stop with Ctrl-C.
+
+   ```bash
+   test_run="$HOME/drive-smoke-$(date +%Y%m%d-%H%M%S)"
+   scripts/record_camera.sh --out "$test_run" --no-imu --no-display
+   ls -lh "$test_run"/{video.mp4,frames.csv}
+   systemctl --user start nemesis-test-exports.service
+   python3 scripts/test_exports.py status
+   ```
+
+   Confirm both files show `uploaded` and open them in the Drive folder from
+   step 1. Repeat with the network disconnected, then reconnect and confirm the
+   files upload without creating a second copy.
 
 ```bash
 python3 scripts/test_exports.py status

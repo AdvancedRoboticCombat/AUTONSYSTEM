@@ -298,10 +298,9 @@ def main():
                             stats["imu_hz"],
                             stats["median_abs_sync_dt_ms"],
                         )
-                        saved_files.extend(rec_dir / name for name in (
-                            "imu.csv", "synced_frames.csv", "recording_meta.json",
-                        ) if (rec_dir / name).is_file())
                 finally:
+                    if imu_recorder is not None:
+                        saved_files.extend(imu_recorder.saved_files)
                     queue_files("camera", rec_dir, saved_files)
                 log.info("Saved recording to %s", rec_dir / "video.mp4")
 
