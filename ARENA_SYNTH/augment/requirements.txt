@@ -12,7 +12,7 @@ torchvision==0.29.1
 # The release that saved finetune_color.pt, so the proof test trains with the
 # code the detector was built with. It brings in opencv-python; do not add
 # opencv-python-headless beside it -- both unpack into the same cv2/ directory
-# and clobber each other (the root .venv has exactly that problem).
+# and clobber each other (arc's root .venv had exactly that problem).
 ultralytics==8.4.11
 
 # Flux2KleinPipeline first shipped in diffusers 0.37.1.

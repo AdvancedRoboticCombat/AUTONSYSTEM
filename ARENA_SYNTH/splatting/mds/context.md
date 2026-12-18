@@ -125,19 +125,16 @@ only its data-processing entrypoint is unusable. Do not "fix" this by patching
 - ~~GPU target for training~~ **resolved: USC CARC (SLURM).** Used for run 1
   (training job 12394520, export job 12399735). Cloud rental (RunPod/Lambda)
   remains the fallback if queue latency or environment setup proves painful.
-- ~~Python environment location~~ **resolved: repo-root `.venv`.** The
-  question was moot: nerfstudio 1.1.5 and its PyTorch tree are already
-  installed there (the venv is 2.0 GB, not the 168 MB previously recorded).
-  The isolation concern is real but unrealised -- `vision/` is not installed
-  into it. **Hazard:** the root venv has both `opencv-python` 5.0.0.93 and
-  `opencv-python-headless` 4.10.0.84, which unpack into the same `cv2/`
-  directory and have clobbered each other (the importable `cv2` reports
-  4.10.0). Splatting only needs headless. Resolve before running `vision/`
-  from this venv, since it needs `cv2.imshow`.
+- ~~Python environment location~~ **resolved: `splatting/.venv`** (under
+  `ARENA_SYNTH/`; not built in this repo yet). In `arc` it was that repo's root
+  `.venv`. Never use the AUTONSYSTEM root `.venv`, which is the robot's ROS and
+  dashboard environment. **Hazard:** `opencv-python` and
+  `opencv-python-headless` unpack into the same `cv2/` directory and clobber
+  each other; splatting only needs headless.
 
 ## Plan
 - **Phase 0 -- environment. DONE.** COLMAP 4.2.0 (Homebrew, no GPU), ffmpeg
-  9.0.1, nerfstudio 1.1.5 + torch 2.14.0 + gsplat 1.4.0 in the root `.venv`.
+  9.0.1, nerfstudio 1.1.5 + torch 2.14.0 + gsplat 1.4.0 in `arc`'s root `.venv`.
 - **Phase 1 -- data processing, local, CPU.** `scripts/process_video.py` ->
   `scripts/sfm_report.py`. Also the go/no-go gate: if SfM cannot register the
   arena, it fails here, before any GPU time is bought or queued. **Gate
@@ -728,3 +725,8 @@ underlying trap is still on disk.
    (`scripts/carc/submit_run3.sh`).
 6. ~~Grade `run2b`.~~ Done 2026-10-08: MARGINAL, no gain from full size.
    Later runs stay at 1280x720. See Run 2b findings.
+
+## Port into AUTONSYSTEM (2026-12-14)
+This folder now lives in `AUTONSYSTEM/ARENA_SYNTH/`. Entries above are the
+record from the `arc` repo. What was verified after the move, what is still
+missing and what goes to the team Drive is in `ARENA_SYNTH/README.md`.

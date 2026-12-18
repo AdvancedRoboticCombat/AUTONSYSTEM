@@ -87,7 +87,7 @@ def main(ply, run, dataset):
     ply, run, dataset = Path(ply), Path(run), Path(dataset)
     out = ply.with_name(f"{ply.stem}_clean.ply")
     s = load_splat(ply)
-    names, cams, sparse = model_frame(run, dataset)
+    _, cams, sparse = model_frame(run, dataset)
 
     f = find_floaters(s["xyz"], s["opacity"], cams, sparse)
     floater = f["outside"] | f["free_space"] | f["isolated"]

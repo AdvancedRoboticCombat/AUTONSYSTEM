@@ -16,7 +16,7 @@ Neither requirements manifest should leak into the other.
 ```
 data/      source video, extracted frames, COLMAP output -- all git-ignored
 out/       trained runs and splat.ply copied down from CARC, report/ -- git-ignored
-mds/       context.md, carc.md + this file (tracked, mirroring vision/mds/)
+mds/       context.md, carc.md + this file (tracked)
 scripts/   dev harnesses for the local CPU half
 scripts/carc/  staging, SLURM job and retrieval for the remote GPU half
 ```
@@ -56,15 +56,17 @@ Nerfstudio is still the training stack; it is only the data-processing
 entrypoint that is unusable.
 
 ## Running
-Dependencies are in `requirements.txt`, installed into the repo-root `.venv`.
-Append new ones as they are introduced.
+Dependencies are in `requirements.txt`, installed into `splatting/.venv`. Never
+install them into the AUTONSYSTEM root `.venv`: that is the robot's ROS and
+dashboard environment. Run every command below from `ARENA_SYNTH/`.
+Append new dependencies as they are introduced.
 
 ```
-.venv/bin/python splatting/scripts/process_video.py [--frames N] [--matcher M]
-.venv/bin/python splatting/scripts/sfm_report.py splatting/data/processed/<run>
-.venv/bin/python splatting/scripts/interior_dataset.py lists|dense
-.venv/bin/python splatting/scripts/splat_report.py <splat.ply> <train-run-dir> <processed-run-dir> [<eval-dir>]
-.venv/bin/python splatting/scripts/splat_clean.py <splat.ply> <train-run-dir> <processed-run-dir>
+splatting/.venv/bin/python splatting/scripts/process_video.py [--frames N] [--matcher M]
+splatting/.venv/bin/python splatting/scripts/sfm_report.py splatting/data/processed/<run>
+splatting/.venv/bin/python splatting/scripts/interior_dataset.py lists|dense
+splatting/.venv/bin/python splatting/scripts/splat_report.py <splat.ply> <train-run-dir> <processed-run-dir> [<eval-dir>]
+splatting/.venv/bin/python splatting/scripts/splat_clean.py <splat.ply> <train-run-dir> <processed-run-dir>
 ```
 
 `process_video.py` writes a nerfstudio-format dataset to

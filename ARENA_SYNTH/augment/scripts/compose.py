@@ -246,7 +246,7 @@ def stand(robot):
 
 def slide(robot, x, y, width):
     """Move a cut-out so it stands at (x, y), resized for the new row."""
-    hx, hy = stand(robot)
+    _, hy = stand(robot)
     s = width(y) / width(hy)
     robot["bgr"] = cv2.resize(robot["bgr"], None, fx=s, fy=s, interpolation=cv2.INTER_LINEAR)
     robot["alpha"] = cv2.resize(robot["alpha"], None, fx=s, fy=s, interpolation=cv2.INTER_LINEAR)

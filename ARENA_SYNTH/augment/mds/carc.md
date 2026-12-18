@@ -1,5 +1,10 @@
 # Runbook -- bulk generation on USC CARC
 
+**Ported runbook.** CARC still runs the `arc` checkout at `/home1/illyhoan/arc`
+(pulled from `usc-arc-auton-vision`), so edits made in this repo do not reach
+CARC yet, and jobs there still write the old class id. Run the Mac-side
+commands from `ARENA_SYNTH/`.
+
 Scripts live in `scripts/carc/`. Same practice as `splatting/`: a persistent
 checkout at `/home1/illyhoan/arc` on CARC, jobs submitted from a CARC
 terminal, paths hardcoded in the scripts, and only `RUN` (plus optional `N`,
@@ -265,7 +270,9 @@ out/<RUN>/
   sprites/combat/ sprites/newbots/    combat.job only: the coloured poses and the drawn robots
 ```
 
-Every box is class `1`, `non-nemesis`. `data.yaml` has no `path`, so
+Every box is an opponent. Jobs run from the `arc` checkout write it as class
+`1` (`non-nemesis`); code in this repo writes `0` (`robot`), so remap `arc`
+output before use (`scripts/pack_for_drive.py` does). `data.yaml` has no `path`, so
 Ultralytics reads `images/` beside it; its `val` points at the same images
 only because the format requires the key. This is a pool to merge into a
 training set, not a split.

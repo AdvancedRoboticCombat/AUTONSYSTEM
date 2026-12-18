@@ -2,6 +2,10 @@
 
 Scripts live in `scripts/carc/`.
 
+**Ported runbook.** CARC still runs the `arc` checkout at `/home1/illyhoan/arc`
+(pulled from `usc-arc-auton-vision`), so edits made in this repo do not reach
+CARC yet. Run the laptop-side commands from `ARENA_SYNTH/`.
+
 Phase 2 has run on CARC (jobs 12341373, 12341876, 12343109, 12371036 while
 this was stabilizing). The actual practice has been a persistent checkout at
 `/home1/illyhoan/arc` on CARC, submitting `sbatch` directly from a CARC
@@ -101,11 +105,11 @@ Then grade each. The third argument is the dataset the arm trained on:
 
 ```sh
 for r in run3a run3b run3c; do
-  .venv/bin/python splatting/scripts/splat_report.py \
+  splatting/.venv/bin/python splatting/scripts/splat_report.py \
     splatting/out/splatfacto/$r/export/splat.ply splatting/out/splatfacto/$r \
     splatting/data/processed/interior400 splatting/out/splatfacto/$r/eval
 done
-.venv/bin/python splatting/scripts/splat_report.py \
+splatting/.venv/bin/python splatting/scripts/splat_report.py \
   splatting/out/splatfacto/run3d/export/splat.ply splatting/out/splatfacto/run3d \
   splatting/data/processed/interior_dense splatting/out/splatfacto/run3d/eval
 ```
@@ -152,7 +156,7 @@ The `rsync` copies every labelled run in one go. It skips the checkpoints
 folder, which is already local. Then grade each run:
 
 ```sh
-.venv/bin/python splatting/scripts/splat_report.py \
+splatting/.venv/bin/python splatting/scripts/splat_report.py \
   splatting/out/splatfacto/run2a/export/splat.ply splatting/out/splatfacto/run2a \
   splatting/data/processed/interior400 splatting/out/splatfacto/run2a/eval
 ```
