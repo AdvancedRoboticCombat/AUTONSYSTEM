@@ -60,3 +60,9 @@ nemesis_fight_data_google_drive_*.zip
 vegas_cropped_videos/
 nemesis_dashboard/saved.zip
 nemesis_dashboard/ziZjmhIb
+
+# ARENA_SYNTH footage, datasets and run output (large; shared via Google Drive)
+ARENA_SYNTH/splatting/data/
+ARENA_SYNTH/splatting/out/
+ARENA_SYNTH/augment/data/
+ARENA_SYNTH/augment/out/

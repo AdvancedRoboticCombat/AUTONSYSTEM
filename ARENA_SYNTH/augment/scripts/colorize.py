@@ -309,7 +309,7 @@ def newbots(names, seeds):
             sat = cv2.cvtColor(sheet, cv2.COLOR_BGR2HSV)[:, :, 1]
             fg = ((np.abs(gray - floor) > NEWBOT_DIFF) | (sat > 60)).astype(np.uint8)
             fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
-            n, ids, stats, cents = cv2.connectedComponentsWithStats(fg, 8)
+            n, _, stats, cents = cv2.connectedComponentsWithStats(fg, 8)
             blobs = [i for i in range(1, n) if NEWBOT_SHARE[0] <= stats[i, cv2.CC_STAT_AREA] / (h * w) <= NEWBOT_SHARE[1]]
             if not blobs:
                 continue

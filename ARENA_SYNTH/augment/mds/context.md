@@ -195,8 +195,14 @@ for RGBTrack 6D pose testing.
   replacing the same day's "one class `robot`"). `finetune_color.pt` as
   provided is still one class; the two-class detector is the user's to train.
   The ids live in `scripts/classes.py` and are written into every label file.
-- **Class order is `0 = nemesis`, `1 = non-nemesis`** (confirmed by the user,
-  2026-10-04).
+- **Class order is `0 = robot`, `1 = nemesis`**, matching `VISION/`
+  (2026-12-14, on the port into AUTONSYSTEM). `arc` used `0 = nemesis`,
+  `1 = non-nemesis`, so **every label file produced there (run1, combat1, the
+  real frames) marks opponents as `1` and must be remapped to `0` before use.**
+  `scripts/pack_for_drive.py` does that. `non-nemesis` elsewhere in this file
+  means class `robot`.
+- **These are boxes; `VISION/` trains segmentation outlines.** Do not extract
+  them into `VISION/dataset/` as they are.
 - **Cut-outs are coloured in their robot's real livery**, described to the
   model in words from the identity table. Every fifth sheet of a robot keeps
   an invented paint, to cover guests; only robots with five sheets or more
@@ -1036,3 +1042,8 @@ not planned.
 - Ultralytics pulls in `opencv-python`, not the headless build. On CARC that
   build can fail to import for want of `libGL`; if it does, swap it for
   `opencv-python-headless` there, never both.
+
+## Port into AUTONSYSTEM (2026-12-14)
+This folder now lives in `AUTONSYSTEM/ARENA_SYNTH/`. Entries above are the
+record from the `arc` repo. What was verified after the move, what is still
+missing and what goes to the team Drive is in `ARENA_SYNTH/README.md`.

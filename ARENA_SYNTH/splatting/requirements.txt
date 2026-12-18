@@ -1,10 +1,10 @@
 # Splatting stack. Deliberately separate from vision/requirements.txt: this
 # pulls the whole PyTorch tree. See mds/context.md.
 #
-# Currently installed into the repo-root .venv (Python 3.12.11), not a
-# dedicated one. Note that opencv-python-headless collides with the
-# opencv-python that vision/ needs for cv2.imshow -- both unpack into the same
-# cv2/ directory. Do not install vision/ into this venv without resolving that.
+# Install into ARENA_SYNTH/splatting/.venv (Python 3.12), never into the
+# AUTONSYSTEM root .venv. opencv-python-headless also collides with
+# opencv-python (both unpack into the same cv2/ directory), so do not install
+# anything that needs cv2.imshow beside it.
 
 nerfstudio==1.1.5
 numpy==1.26.4

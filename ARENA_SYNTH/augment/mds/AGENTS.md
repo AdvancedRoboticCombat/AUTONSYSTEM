@@ -9,12 +9,12 @@ diffusers, Ultralytics 8.4.11, OpenCV, NumPy.
 
 These conventions are not `vision/`'s or `splatting/`'s. Each of the three has
 its own requirements manifest and none should leak into another. This one also
-has its own venv: the root `.venv` is pinned to nerfstudio and has two OpenCV
-builds clobbering each other.
+has its own venv, `augment/.venv`. Never install it into the AUTONSYSTEM root
+`.venv`, which is the robot's ROS and dashboard environment.
 
 ## Layout
 ```
-mds/                 context.md, carc.md + this file (tracked, mirroring vision/mds/ and splatting/mds/)
+mds/                 context.md, carc.md + this file (tracked)
 scripts/extract.py   plates, labelled real frames and robot cut-outs from the fight clips
 scripts/robots.py    which robot is which in each clip, each robot's livery in words, and the
                      roster robots with no footage, in words
@@ -24,6 +24,8 @@ scripts/colorize.py  colours a clip's plate, or its robot cut-outs, with the ima
 scripts/compose.py   robots onto the coloured plates -> labelled images, colour and grey
 scripts/augment_report.py  grades a composed run, GO / MARGINAL / NO-GO
 scripts/classes.py   the detector's class ids, written into every label file
+scripts/pack_for_drive.py  zips one bundle of arc's data for the team Drive, remapping its
+                     class ids; bundles and upload notes in ARENA_SYNTH/README.md
 scripts/carc/        setup_env.sh, generate.job, combat.job for CARC; stage.sh, fetch.sh run on the Mac
 mlx/                 requirements.txt + .venv for the Mac-only image model runtime (mflux)
 out/<run>/           compose.py and augment_report.py output -- git-ignored:
@@ -53,8 +55,7 @@ data/               git-ignored:
 
 No packages: a handful of scripts and one pipeline. Share code by importing
 from the script that owns it, as `splat_clean.py` does from `splat_report.py`.
-Import `vision/detect/blobs.py` and `vision/capture/source.py` rather than
-copying them.
+Import `vision/detect/blobs.py` rather than copying it.
 
 ## Conventions
 - Minimal, direct implementations. No speculative abstraction, no config
@@ -71,6 +72,8 @@ copying them.
   so runs are compared on the same bars.
 
 ## Running
+Run every command below from `ARENA_SYNTH/`.
+
 ```
 ~/.pyenv/versions/3.12.11/bin/python -m venv augment/.venv
 augment/.venv/bin/python -m pip install -r augment/requirements.txt
@@ -153,7 +156,7 @@ two robots, the frames where that rule was wrong (`SWAPPED`, `UNNAMED`), the
 hand-picked Kraken cut-outs, and the liveries. After re-running `extract.py`
 on a clip, check its robots again on a sheet before trusting the names.
 
-Every robot these scripts label is `non-nemesis`. The class ids are in
+Every robot these scripts label is `robot` (class `0`; `NON_NEMESIS` in code). The class ids are in
 `scripts/classes.py` and match the detector's `data.yaml`; after changing
 them, re-run `extract.py <clip> --review` and `compose.py`.
 
