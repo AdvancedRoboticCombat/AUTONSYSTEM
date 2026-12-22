@@ -37,6 +37,7 @@ flowchart LR
 | `nemesis_gazebo/` | ROS package: Gazebo worlds, sim bridges, robot models (`models/`: Nemesis and two generic opponents), all launch files (including the real-robot `nemesis.launch.py`) |
 | `auton_training/` | Hammer-saw combat simulator, PPO trainer, web viewer, and `deploy.py`, the robot-side code the policy node runs |
 | `scripts/` | Setup, build, launch and test scripts (below) |
+| `ARENA_SYNTH/` | Synthetic arena data, separate from the robot code: generated, labelled fight images and a Gaussian splat of the BattleBox ([README](ARENA_SYNTH/README.md)) |
 
 ## Setup (once)
 

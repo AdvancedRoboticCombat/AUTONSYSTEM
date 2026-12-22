@@ -1,0 +1,23 @@
+# Splatting stack. Deliberately separate from vision/requirements.txt: this
+# pulls the whole PyTorch tree. See mds/context.md.
+#
+# Install into ARENA_SYNTH/splatting/.venv (Python 3.12), never into the
+# AUTONSYSTEM root .venv. opencv-python-headless also collides with
+# opencv-python (both unpack into the same cv2/ directory), so do not install
+# anything that needs cv2.imshow beside it.
+
+nerfstudio==1.1.5
+numpy==1.26.4
+opencv-python-headless==4.10.0.84   # blur scoring only, no GUI needed
+
+# Phase 2 (GPU training) only -- gsplat disables itself without CUDA, so
+# neither of these does anything useful on this machine.
+torch==2.14.0
+gsplat==1.4.0
+
+# Not pip-installable, must be on PATH:
+#   colmap 4.2.0  (Homebrew, built without GPU support)
+#   ffmpeg 9.0.1  (Homebrew)
+#
+# Known gap: ns-export needs pymeshlab, which is not installed. Blocks Phase 3
+# .ply export, not Phase 1.
