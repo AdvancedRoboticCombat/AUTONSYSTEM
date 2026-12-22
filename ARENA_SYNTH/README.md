@@ -23,18 +23,23 @@ into `VISION/dataset/`.
 
 ## Data on Google Drive
 
-No data is in git. It goes to `USC ARC Master Folder/auton data/arena_synth/`,
-a new subfolder. Do not put it in `vision_training_datasets/`: that folder's
-README says to extract every zip into `VISION/dataset/`, which these box labels
-would break. Members with view access only cannot upload; it takes edit rights.
+No data is in git. All six bundles are on Google Drive at the top level of
+`USC ARC Master Folder/auton data`, not in an `arena_synth/` subfolder. Do not
+put it in `vision_training_datasets/`: that folder's README says to extract every
+zip into `VISION/dataset/`, which these box labels would break. Members with view
+access only cannot upload; it takes edit rights.
 
 Build one zip at a time from an `arc` checkout, upload it, delete it:
 
 ```bash
-python3 augment/scripts/pack_for_drive.py splat_reports --src ~/Projects/arc --out ~/Desktop/arena_synth_upload
+python3 augment/scripts/pack_for_drive.py splat_reports --src /path/to/arc --out ~/Desktop/arena_synth_upload
 ```
 
-To use a bundle, unzip it into this folder. Upload in this order:
+That command was run from the `arc` checkout at `~/Projects/arc`. That checkout
+has since been removed from this Mac (moved to the Trash), so running it again
+needs an `arc` checkout with the data restored.
+
+To use a bundle, unzip it into this folder. All six are on Drive:
 
 | Bundle | Contents | Zip size |
 |---|---|---|
@@ -62,7 +67,9 @@ weights and logs.
 - `video_inside_battlebox.mp4` (the splat source footage, about 953 MB) and
   `fight1..5.avi`: not on the Mac this was ported from. The code expects the
   first in `splatting/data/`, `fight2..5` in `vision/data/Real Fights/`, and
-  `fight1` in `~/Projects/nemesis-tracking/data/`.
+  `fight1` in `~/Projects/nemesis-tracking/data/`. Both `video_inside_battlebox.mp4`
+  and `fight-footage.zip` are on Drive at the top level of `auton data`; the zip's
+  contents have not been checked against `fight1..5.avi`.
 
 ## Where it came from
 
